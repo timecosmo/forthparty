@@ -42,6 +42,8 @@ final class MapView extends JComponent {
 
     private BufferedImage img;
     private List<Marker> markers = List.of();
+    private List<Route> routes = List.of();
+    private boolean showRoutes = true;
     private List<MarkerType> menuTypes = List.of();
     private Function<String, MarkerType> types = MarkerType::unknown;
     private boolean markersEnabled;
@@ -212,6 +214,8 @@ final class MapView extends JComponent {
         repaint();
     }
 
+    void setRoutes(List<Route> routes) { this.routes = routes; repaint(); }
+    void setShowRoutes(boolean v) { showRoutes = v; repaint(); }
     void setMarkers(List<Marker> markers) { this.markers = markers; hovered = -1; refreshHits(); repaint(); }
     void setActions(Actions a) { actions = a; }
     void setShowLabels(boolean v) { showLabels = v; repaint(); }
@@ -318,6 +322,15 @@ final class MapView extends JComponent {
     private double sx(Marker m) { return originX() + m.x() * img.getWidth() * scale(); }
     private double sy(Marker m) { return originY() + m.y() * img.getHeight() * scale(); }
 
+    /** 루트 그리기·맞추기에 쓰는 지금 화면의 좌표 변환 */
+    private RouteLayer.Projection projection() {
+        double ox = originX(), oy = originY(), iw = img.getWidth() * scale(), ih = img.getHeight() * scale();
+        return new RouteLayer.Projection() {
+            public double sx(double nx) { return ox + nx * iw; }
+            public double sy(double ny) { return oy + ny * ih; }
+        };
+    }
+
     private boolean visible(Marker m) { return !hidden.contains(m.typeId()); }
 
     /** 마우스 위치에 있는 마커의 번호 (없으면 -1). 겹치면 나중에 그린(위에 있는) 마커 우선 */
@@ -395,6 +408,9 @@ final class MapView extends JComponent {
         g.drawImage(level, at, null);
         if (zoom > 1.01) drawZoomChip(g);
         if (!markersEnabled) { g.dispose(); return; }
+
+        // 루트는 마커 아래에 그린다 (마커를 가리지 않게)
+        if (showRoutes && !routes.isEmpty()) RouteLayer.paint(g, routes, projection(), -1, -1);
 
         List<Integer> labelled = new ArrayList<>();
         boolean searching = !highlight.isEmpty();
