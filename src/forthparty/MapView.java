@@ -38,12 +38,22 @@ final class MapView extends JComponent {
         void edit(int index);                             // 편집 (더블클릭 또는 메뉴)
         void delete(int index);                           // 삭제 (메뉴)
         void imageDropped(java.io.File file);             // 이미지 파일을 끌어다 놓음
+        void routesChanged(List<Route> routes, String message); // 경유지 이동·삭제·끼워 넣기, 루트 삭제
+        void finishRoute(List<Waypoint> waypoints);       // 루트 그리기 완료 (경유지 2개 이상)
+        void editRoute(int route);                        // 루트 이름·색 변경
+        void editWaypoint(int route, int waypoint);       // 경유지 메모 편집
+        void draftChanged(int points);                    // 그리는 중 경유지 수 (그리기가 끝나면 -1)
     }
 
     private BufferedImage img;
     private List<Marker> markers = List.of();
     private List<Route> routes = List.of();
     private boolean showRoutes = true;
+    private List<Waypoint> draft;          // 그리는 중인 루트 (그리지 않을 때는 null)
+    private double mouseX = -1, mouseY = -1;
+    private int[] dragWp;                  // 끌고 있는 경유지 {루트, 경유지}
+    private int[] hoverWp;                 // 마우스가 올라간 경유지
+    private boolean movedFar;              // 누른 뒤 4px 넘게 움직였는지 (클릭과 끌기 구분)
     private List<MarkerType> menuTypes = List.of();
     private Function<String, MarkerType> types = MarkerType::unknown;
     private boolean markersEnabled;
@@ -79,33 +89,46 @@ final class MapView extends JComponent {
             @Override public void mousePressed(MouseEvent e) {
                 if (e.isPopupTrigger()) { popup(e); return; }
                 if (!SwingUtilities.isLeftMouseButton(e)) return;
-                dragIndex = markerAt(e.getPoint());
+                dragIndex = -1;
+                dragWp = null;
+                if (draft == null) {
+                    dragIndex = markerAt(e.getPoint());
+                    if (dragIndex < 0) dragWp = waypointAt(e.getX(), e.getY());
+                }
                 dragMoved = false;
+                movedFar = false;
                 dragStart = e.getPoint();
                 dragPanX = panX;
                 dragPanY = panY;
                 velX = velY = 0;
                 lastDragPoint = e.getPoint();
                 lastDragTime = System.nanoTime();
-                if (dragIndex < 0) stopAnimation(); // 미끄러지는 중에 잡으면 그 자리에서 멈춤
+                if (dragIndex < 0 && dragWp == null) stopAnimation(); // 미끄러지는 중에 잡으면 그 자리에서 멈춤
             }
             @Override public void mouseReleased(MouseEvent e) {
                 if (e.isPopupTrigger()) popup(e);
                 if (dragIndex >= 0 && dragMoved && actions != null) actions.moved(markers);
-                // 지도를 빠르게 끌다 놓으면 그 방향으로 조금 더 미끄러진다
-                boolean flick = dragIndex < 0 && dragStart != null && img != null
-                        && (System.nanoTime() - lastDragTime) < 80_000_000L && Math.hypot(velX, velY) > 0.2;
-                if (flick) {
-                    tPanX = limitPan(panX + velX * 220, img.getWidth() * scale(), getWidth());
-                    tPanY = limitPan(panY + velY * 220, img.getHeight() * scale(), getHeight());
-                    animate();
+                if (dragWp != null && dragMoved && actions != null) actions.routesChanged(routes, "경유지를 옮겼습니다");
+                if (draft != null && dragStart != null && !movedFar && SwingUtilities.isLeftMouseButton(e)) {
+                    addDraftPoint(e.getX(), e.getY());   // 그리는 중 클릭 = 경유지 추가
+                } else {
+                    // 지도를 빠르게 끌다 놓으면 그 방향으로 조금 더 미끄러진다
+                    boolean flick = dragIndex < 0 && dragWp == null && dragStart != null && img != null
+                            && (System.nanoTime() - lastDragTime) < 80_000_000L && Math.hypot(velX, velY) > 0.2;
+                    if (flick) {
+                        tPanX = limitPan(panX + velX * 220, img.getWidth() * scale(), getWidth());
+                        tPanY = limitPan(panY + velY * 220, img.getHeight() * scale(), getHeight());
+                        animate();
+                    }
                 }
                 dragIndex = -1;
+                dragWp = null;
                 dragStart = null;
-                setCursor(Cursor.getDefaultCursor());
+                setCursor(draft != null ? Cursor.getPredefinedCursor(Cursor.CROSSHAIR_CURSOR) : Cursor.getDefaultCursor());
             }
             @Override public void mouseDragged(MouseEvent e) {
                 if (dragStart == null || img == null) return;
+                if (Math.hypot(e.getX() - dragStart.x, e.getY() - dragStart.y) > 4) movedFar = true;
                 if (dragIndex >= 0) {
                     // 마커 옮기기: 화면 좌표 → 이미지 비율 좌표 (0~1 사이로 제한)
                     double s = scale();
@@ -114,6 +137,14 @@ final class MapView extends JComponent {
                     List<Marker> next = new ArrayList<>(markers);
                     next.set(dragIndex, next.get(dragIndex).moveTo(nx, ny));
                     markers = next;
+                    dragMoved = true;
+                    setCursor(Cursor.getPredefinedCursor(Cursor.MOVE_CURSOR));
+                } else if (dragWp != null) {
+                    // 경유지 옮기기
+                    double s = scale();
+                    double nx = clamp((e.getX() - originX()) / s / img.getWidth());
+                    double ny = clamp((e.getY() - originY()) / s / img.getHeight());
+                    routes = replaceWaypoint(routes, dragWp[0], dragWp[1], routes.get(dragWp[0]).waypoints().get(dragWp[1]).moveTo(nx, ny));
                     dragMoved = true;
                     setCursor(Cursor.getPredefinedCursor(Cursor.MOVE_CURSOR));
                 } else {
@@ -129,18 +160,29 @@ final class MapView extends JComponent {
                 repaint();
             }
             @Override public void mouseMoved(MouseEvent e) {
+                mouseX = e.getX();
+                mouseY = e.getY();
+                if (draft != null) { repaint(); return; }
                 int m = markerAt(e.getPoint());
-                if (m != hovered) {
+                int[] w = m < 0 ? waypointAt(e.getX(), e.getY()) : null;
+                if (m != hovered || !Arrays.equals(w, hoverWp)) {
                     hovered = m;
-                    setCursor(m >= 0 ? Cursor.getPredefinedCursor(Cursor.HAND_CURSOR) : Cursor.getDefaultCursor());
+                    hoverWp = w;
+                    setCursor(m >= 0 || w != null ? Cursor.getPredefinedCursor(Cursor.HAND_CURSOR) : Cursor.getDefaultCursor());
                     repaint();
                 }
             }
-            @Override public void mouseExited(MouseEvent e) { if (hovered >= 0) { hovered = -1; repaint(); } }
+            @Override public void mouseExited(MouseEvent e) {
+                mouseX = mouseY = -1;
+                if (hovered >= 0 || hoverWp != null || draft != null) { hovered = -1; hoverWp = null; repaint(); }
+            }
             @Override public void mouseClicked(MouseEvent e) {
-                if (!SwingUtilities.isLeftMouseButton(e) || e.getClickCount() != 2) return;
+                if (!SwingUtilities.isLeftMouseButton(e) || e.getClickCount() != 2 || draft != null) return;
                 int m = markerAt(e.getPoint());
-                if (m >= 0 && actions != null) actions.edit(m); else fit();
+                int[] w = m < 0 ? waypointAt(e.getX(), e.getY()) : null;
+                if (m >= 0 && actions != null) actions.edit(m);
+                else if (w != null && actions != null) actions.editWaypoint(w[0], w[1]);
+                else fit();
             }
             @Override public void mouseWheelMoved(MouseWheelEvent e) {
                 // 터치패드처럼 조금씩 굴리는 입력도 그만큼만 확대되도록 정밀 회전값 사용
@@ -191,6 +233,9 @@ final class MapView extends JComponent {
         this.emptyText = emptyText;
         hovered = -1;
         dragIndex = -1;
+        dragWp = null;
+        hoverWp = null;
+        if (draft != null) cancelRouteDrawing();
         refreshHits();
         buildLevels(img);
         stopAnimation();
@@ -214,7 +259,84 @@ final class MapView extends JComponent {
         repaint();
     }
 
-    void setRoutes(List<Route> routes) { this.routes = routes; repaint(); }
+    void setRoutes(List<Route> routes) { this.routes = routes; hoverWp = null; repaint(); }
+
+    // ------------------------------------------------------------ 루트 그리기
+
+    void startRouteDrawing() {
+        if (img == null) return;
+        draft = new ArrayList<>();
+        hovered = -1;          // 이전에 마우스가 올라가 있던 마커·경유지 이름표는 지운다
+        hoverWp = null;
+        setCursor(Cursor.getPredefinedCursor(Cursor.CROSSHAIR_CURSOR));
+        if (actions != null) actions.draftChanged(0);
+        repaint();
+    }
+
+    boolean isDrawingRoute() { return draft != null; }
+
+    List<Waypoint> draft() { return draft == null ? List.of() : List.copyOf(draft); }
+
+    void cancelRouteDrawing() {
+        if (draft == null) return;
+        draft = null;
+        setCursor(Cursor.getDefaultCursor());
+        if (actions != null) actions.draftChanged(-1);
+        repaint();
+    }
+
+    /** 그리는 중 마지막 경유지 지우기. 지운 게 있으면 true */
+    boolean undoDraftPoint() {
+        if (draft == null || draft.isEmpty()) return false;
+        draft.remove(draft.size() - 1);
+        if (actions != null) actions.draftChanged(draft.size());
+        repaint();
+        return true;
+    }
+
+    /** 경유지가 2개 이상이면 App에 넘기고 그리기를 끝낸다. 모자라면 계속 그리는 상태 */
+    void finishRouteDrawing() {
+        if (draft == null) return;
+        if (draft.size() < 2) { if (actions != null) actions.draftChanged(draft.size()); return; }
+        List<Waypoint> done = List.copyOf(draft);
+        draft = null;
+        setCursor(Cursor.getDefaultCursor());
+        if (actions != null) { actions.draftChanged(-1); actions.finishRoute(done); }
+        repaint();
+    }
+
+    private void addDraftPoint(double x, double y) {
+        double[] n = toNorm(x, y);
+        if (n == null) return;
+        draft.add(new Waypoint(n[0], n[1], ""));
+        if (actions != null) actions.draftChanged(draft.size());
+        repaint();
+    }
+
+    /** 화면 좌표 → 0~1 비율 좌표. 지도 밖이면 null */
+    private double[] toNorm(double x, double y) {
+        if (img == null) return null;
+        double s = scale();
+        double nx = (x - originX()) / s / img.getWidth(), ny = (y - originY()) / s / img.getHeight();
+        return nx < 0 || nx > 1 || ny < 0 || ny > 1 ? null : new double[]{nx, ny};
+    }
+
+    private int[] waypointAt(double x, double y) {
+        if (img == null || !showRoutes || routes.isEmpty()) return null;
+        return RouteLayer.hitWaypoint(routes, projection(), x, y, RouteLayer.WP_R + 4);
+    }
+
+    private static List<Route> replaceWaypoint(List<Route> routes, int r, int i, Waypoint w) {
+        List<Waypoint> wps = new ArrayList<>(routes.get(r).waypoints());
+        wps.set(i, w);
+        return replaceRoute(routes, r, routes.get(r).withWaypoints(wps));
+    }
+
+    private static List<Route> replaceRoute(List<Route> routes, int r, Route route) {
+        List<Route> next = new ArrayList<>(routes);
+        if (route == null) next.remove(r); else next.set(r, route);
+        return List.copyOf(next);
+    }
     void setShowRoutes(boolean v) { showRoutes = v; repaint(); }
     void setMarkers(List<Marker> markers) { this.markers = markers; hovered = -1; refreshHits(); repaint(); }
     void setActions(Actions a) { actions = a; }
@@ -350,32 +472,82 @@ final class MapView extends JComponent {
     // ------------------------------------------------------------ 우클릭 메뉴
 
     private void popup(MouseEvent e) {
-        if (img == null || !markersEnabled || actions == null) return;
+        JPopupMenu menu = buildPopup(e.getX(), e.getY());
+        if (menu != null) menu.show(this, e.getX(), e.getY());
+    }
+
+    /** 우클릭 위치에 맞는 메뉴. 보여줄 게 없으면 null */
+    JPopupMenu buildPopup(int x, int y) {
+        if (img == null || !markersEnabled || actions == null) return null;
         JPopupMenu menu = new JPopupMenu();
-        int hit = markerAt(e.getPoint());
+        if (draft != null) {
+            JMenuItem done = item("완료 (Enter)", () -> finishRouteDrawing());
+            done.setEnabled(draft.size() >= 2);
+            JMenuItem undoLast = item("마지막 경유지 지우기 (Ctrl+Z)", () -> undoDraftPoint());
+            undoLast.setEnabled(!draft.isEmpty());
+            menu.add(done);
+            menu.add(undoLast);
+            menu.add(item("취소 (Esc)", this::cancelRouteDrawing));
+            return menu;
+        }
+        int hit = markerAt(new Point(x, y));
         if (hit >= 0) {
             Marker m = markers.get(hit);
             String name = m.label().isEmpty() ? types.apply(m.typeId()).label() : m.label();
-            JMenuItem edit = new JMenuItem("편집: " + name);
-            edit.addActionListener(a -> actions.edit(hit));
-            JMenuItem del = new JMenuItem("삭제: " + name);
-            del.addActionListener(a -> actions.delete(hit));
-            menu.add(edit);
-            menu.add(del);
-        } else {
-            double s = scale();
-            double nx = (e.getX() - originX()) / s / img.getWidth();
-            double ny = (e.getY() - originY()) / s / img.getHeight();
-            if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return;
-            JMenu add = new JMenu("여기에 마커 추가");
-            for (MarkerType t : menuTypes) {
-                JMenuItem it = new JMenuItem(t.label(), new TypeIcon(t));
-                it.addActionListener(a -> actions.add(t, nx, ny));
-                add.add(it);
-            }
-            menu.add(add);
+            menu.add(item("편집: " + name, () -> actions.edit(hit)));
+            menu.add(item("삭제: " + name, () -> actions.delete(hit)));
+            return menu;
         }
-        menu.show(this, e.getX(), e.getY());
+        int[] wp = waypointAt(x, y);
+        if (wp != null) {
+            Route r = routes.get(wp[0]);
+            menu.add(item("메모 편집", () -> actions.editWaypoint(wp[0], wp[1])));
+            JMenuItem del = item("경유지 삭제", () -> {
+                List<Waypoint> wps = new ArrayList<>(r.waypoints());
+                wps.remove(wp[1]);
+                actions.routesChanged(replaceRoute(routes, wp[0], r.withWaypoints(wps)), "경유지를 삭제했습니다 (Ctrl+Z로 되돌리기)");
+            });
+            del.setEnabled(r.waypoints().size() > 2);   // 루트는 경유지가 2개 이상이어야 한다
+            if (!del.isEnabled()) del.setToolTipText("경유지가 2개뿐인 루트입니다. 루트를 지우려면 '루트 삭제'");
+            menu.add(del);
+            addRouteItems(menu, wp[0]);
+            return menu;
+        }
+        int[] seg = showRoutes && !routes.isEmpty() ? RouteLayer.hitSegment(routes, projection(), x, y, 6) : null;
+        double[] n = toNorm(x, y);
+        if (seg != null && n != null) {
+            Route r = routes.get(seg[0]);
+            menu.add(item("여기에 경유지 끼워 넣기", () -> {
+                List<Waypoint> wps = new ArrayList<>(r.waypoints());
+                wps.add(seg[1] + 1, new Waypoint(n[0], n[1], ""));
+                actions.routesChanged(replaceRoute(routes, seg[0], r.withWaypoints(wps)), "경유지를 끼워 넣었습니다");
+            }));
+            addRouteItems(menu, seg[0]);
+            return menu;
+        }
+        if (n == null) return null;
+        JMenu add = new JMenu("여기에 마커 추가");
+        for (MarkerType t : menuTypes) {
+            JMenuItem it = new JMenuItem(t.label(), new TypeIcon(t));
+            it.addActionListener(a -> actions.add(t, n[0], n[1]));
+            add.add(it);
+        }
+        menu.add(add);
+        menu.add(item("여기서 새 파밍 루트 시작", () -> { startRouteDrawing(); addDraftPoint(x, y); }));
+        return menu;
+    }
+
+    private void addRouteItems(JPopupMenu menu, int r) {
+        menu.addSeparator();
+        menu.add(item("루트 이름·색 변경: " + routes.get(r).name(), () -> actions.editRoute(r)));
+        menu.add(item("루트 삭제: " + routes.get(r).name(), () ->
+                actions.routesChanged(replaceRoute(routes, r, null), "루트를 삭제했습니다 (Ctrl+Z로 되돌리기)")));
+    }
+
+    private static JMenuItem item(String text, Runnable action) {
+        JMenuItem it = new JMenuItem(text);
+        it.addActionListener(a -> action.run());
+        return it;
     }
 
     // ------------------------------------------------------------ 그리기
@@ -410,7 +582,10 @@ final class MapView extends JComponent {
         if (!markersEnabled) { g.dispose(); return; }
 
         // 루트는 마커 아래에 그린다 (마커를 가리지 않게)
-        if (showRoutes && !routes.isEmpty()) RouteLayer.paint(g, routes, projection(), -1, -1);
+        RouteLayer.Projection proj = projection();
+        if (showRoutes && !routes.isEmpty())
+            RouteLayer.paint(g, routes, proj, hoverWp == null ? -1 : hoverWp[0], hoverWp == null ? -1 : hoverWp[1]);
+        if (draft != null) RouteLayer.paintDraft(g, draft, proj, mouseX, mouseY);
 
         List<Integer> labelled = new ArrayList<>();
         boolean searching = !highlight.isEmpty();

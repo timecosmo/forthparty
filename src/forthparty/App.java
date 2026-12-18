@@ -45,9 +45,10 @@ public final class App {
     private final JPanel typeFilters = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
     private final Map<String, JCheckBox> typeBoxes = new LinkedHashMap<>();
 
-    // 되돌리기 / 다시 하기: 바뀌기 전 마커 목록을 통째로 쌓아 둔다 (맵 하나에 마커가 많아야 수백 개라 충분히 가볍다)
-    private final Deque<List<Marker>> undo = new ArrayDeque<>();
-    private final Deque<List<Marker>> redo = new ArrayDeque<>();
+    // 되돌리기 / 다시 하기: 바뀌기 전 맵 상태(마커 + 루트)를 통째로 쌓아 둔다. 불변 객체라 복사 비용이 작다
+    private final Deque<GameMap> undo = new ArrayDeque<>();
+    private final Deque<GameMap> redo = new ArrayDeque<>();
+    private final JCheckBox routeBox = new JCheckBox("파밍 루트", true);
 
     private Game game;      // 현재 게임
     private GameMap map;    // 현재 맵
@@ -231,6 +232,11 @@ public final class App {
         head.add(back, BorderLayout.WEST);
         head.add(viewTitle, BorderLayout.CENTER);
         JPanel headRight = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+        JButton routeBtn = new JButton("새 파밍 루트");
+        routeBtn.setFocusable(false);
+        routeBtn.setToolTipText("지도를 클릭해 경유지를 이어 갑니다 · Enter 완료 · Esc 취소");
+        routeBtn.addActionListener(e -> { if (!routeBox.isSelected()) routeBox.doClick(); mapView.startRouteDrawing(); });
+        headRight.add(routeBtn);
         headRight.add(labels);
         headRight.add(typesBtn);
         headRight.add(imgBtn);
@@ -256,7 +262,12 @@ public final class App {
 
         mapView.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
         mapView.setActions(new MapView.Actions() {
-            public void moved(List<Marker> markers) { commit(markers, "마커를 옮겼습니다"); }
+            public void moved(List<Marker> markers) { commit(map.withMarkers(markers), "마커를 옮겼습니다"); }
+            public void routesChanged(List<Route> routes, String message) { commit(map.withRoutes(routes), message); }
+            public void finishRoute(List<Waypoint> waypoints) { saveNewRoute(waypoints); }
+            public void editRoute(int route) { editRouteInfo(route); }
+            public void editWaypoint(int route, int waypoint) { editWaypointMemo(route, waypoint); }
+            public void draftChanged(int points) { showDraftStatus(points); }
             public void add(MarkerType type, double x, double y) { addMarker(type, x, y); }
             public void edit(int index) { editMarker(index); }
             public void delete(int index) { deleteMarker(index); }
@@ -274,6 +285,7 @@ public final class App {
         bind(p, "ctrl Y", this::redo);
         bind(p, "ctrl shift Z", this::redo);
         bind(p, "ctrl V", this::pasteImage);
+        bind(p, "ENTER", mapView::finishRouteDrawing);
         for (String k : new String[]{"ctrl EQUALS", "ctrl ADD", "ctrl shift EQUALS"}) bind(p, k, mapView::zoomIn);
         for (String k : new String[]{"ctrl MINUS", "ctrl SUBTRACT"}) bind(p, k, mapView::zoomOut);
         for (String k : new String[]{"ctrl 0", "ctrl NUMPAD0"}) bind(p, k, mapView::fit);
@@ -285,6 +297,7 @@ public final class App {
         viewTitle.setText(game.name() + "  ›  " + m.name());
         applyGameTypes();
         loadImage(null);
+        mapView.setRoutes(m.routes());
         undo.clear();
         redo.clear();
         markerSearch.setText("");
@@ -299,6 +312,12 @@ public final class App {
         mapView.setTypes(game.types(), game::type);
         typeFilters.removeAll();
         typeBoxes.clear();
+        // 맨 앞: 파밍 루트 표시/숨김
+        if (routeBox.getActionListeners().length == 0) {
+            routeBox.setFocusable(false);
+            routeBox.addActionListener(e -> mapView.setShowRoutes(routeBox.isSelected()));
+        }
+        typeFilters.add(routeBox);
         for (MarkerType t : game.types()) {
             JCheckBox cb = new JCheckBox(t.label(), new MapView.TypeIcon(t), true);
             cb.setFocusable(false);
@@ -326,6 +345,7 @@ public final class App {
     private void updateKindCounts() {
         Map<String, Integer> n = new HashMap<>();
         for (Marker m : map.markers()) n.merge(m.typeId(), 1, Integer::sum);
+        routeBox.setText("파밍 루트 " + map.routes().size());
         for (MarkerType t : game.types()) {
             JCheckBox cb = typeBoxes.get(t.id());
             if (cb != null) cb.setText(t.label() + " " + n.getOrDefault(t.id(), 0));
@@ -354,7 +374,7 @@ public final class App {
         MarkerDialog.show(frame, "마커 추가", new Marker(type.id(), x, y, "", ""), game.types(), type).ifPresent(m -> {
             List<Marker> next = new ArrayList<>(map.markers());
             next.add(m);
-            commit(next, "마커를 추가했습니다");
+            commit(map.withMarkers(next), "마커를 추가했습니다");
         });
     }
 
@@ -364,49 +384,100 @@ public final class App {
             if (m.equals(old)) return;
             List<Marker> next = new ArrayList<>(map.markers());
             next.set(index, m);
-            commit(next, "마커를 고쳤습니다");
+            commit(map.withMarkers(next), "마커를 고쳤습니다");
         });
     }
 
     private void deleteMarker(int index) {
         List<Marker> next = new ArrayList<>(map.markers());
         next.remove(index);
-        commit(next, "마커를 삭제했습니다 (Ctrl+Z로 되돌리기)");
+        commit(map.withMarkers(next), "마커를 삭제했습니다 (Ctrl+Z로 되돌리기)");
     }
 
-    /** 마커 목록을 바꾸고 즉시 저장. 바뀌기 전 상태는 되돌리기용으로 쌓는다 */
-    private void commit(List<Marker> next, String message) {
-        undo.push(map.markers());
+    /** 맵 상태(마커·루트)를 바꾸고 즉시 저장. 바뀌기 전 상태는 되돌리기용으로 쌓는다 */
+    private void commit(GameMap next, String message) {
+        undo.push(map);
         if (undo.size() > UNDO_LIMIT) undo.removeLast();
         redo.clear();
         persist(next, message);
     }
 
     private void undo() {
-        if (!VIEW.equals(screen) || undo.isEmpty()) return;
-        redo.push(map.markers());
+        if (!VIEW.equals(screen)) return;
+        // 루트를 그리는 중이면 마지막 임시 경유지만 지운다 (저장된 기록은 그대로)
+        if (mapView.isDrawingRoute()) { mapView.undoDraftPoint(); return; }
+        if (undo.isEmpty()) return;
+        redo.push(map);
         persist(undo.pop(), "되돌렸습니다");
     }
 
     private void redo() {
-        if (!VIEW.equals(screen) || redo.isEmpty()) return;
-        undo.push(map.markers());
+        if (!VIEW.equals(screen) || mapView.isDrawingRoute() || redo.isEmpty()) return;
+        undo.push(map);
         persist(redo.pop(), "다시 했습니다");
     }
 
-    private void persist(List<Marker> markers, String message) {
-        GameMap updated = map.withMarkers(markers);
+    private void persist(GameMap next, String message) {
         try {
-            store.saveMap(updated);
+            store.saveMap(next);
         } catch (Exception e) {
             error(e);
             mapView.setMarkers(map.markers()); // 저장 실패 시 화면을 원래대로
+            mapView.setRoutes(map.routes());
             return;
         }
-        map = updated;
+        map = next;
         mapView.setMarkers(map.markers());
+        mapView.setRoutes(map.routes());
         updateKindCounts();
         updateViewStatus(message);
+    }
+
+    // ---------------------------------------------------------------- 파밍 루트
+
+    private void saveNewRoute(List<Waypoint> waypoints) {
+        int n = map.routes().size();
+        RouteDialog.show(frame, "파밍 루트 저장", new Route("루트 " + (n + 1), Route.nextColor(n), waypoints)).ifPresentOrElse(r -> {
+            List<Route> next = new ArrayList<>(map.routes());
+            next.add(r);
+            commit(map.withRoutes(next), "파밍 루트 '" + r.name() + "'를 저장했습니다");
+        }, () -> updateViewStatus("파밍 루트를 저장하지 않았습니다"));
+    }
+
+    private void editRouteInfo(int index) {
+        Route old = map.routes().get(index);
+        RouteDialog.show(frame, "루트 이름·색", old).ifPresent(r -> {
+            if (r.equals(old)) return;
+            List<Route> next = new ArrayList<>(map.routes());
+            next.set(index, r);
+            commit(map.withRoutes(next), "루트를 고쳤습니다");
+        });
+    }
+
+    private void editWaypointMemo(int routeIndex, int wpIndex) {
+        Route r = map.routes().get(routeIndex);
+        Waypoint w = r.waypoints().get(wpIndex);
+        JTextArea memo = new JTextArea(w.memo(), 6, 24);
+        memo.setLineWrap(true);
+        memo.setWrapStyleWord(true);
+        JPanel panel = new JPanel(new BorderLayout(0, 6));
+        panel.add(new JLabel(r.name() + " · " + (wpIndex + 1) + "번 경유지 메모"), BorderLayout.NORTH);
+        panel.add(new JScrollPane(memo), BorderLayout.CENTER);
+        SwingUtilities.invokeLater(memo::requestFocusInWindow);
+        if (JOptionPane.showConfirmDialog(frame, panel, "경유지 메모", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) return;
+        String text = memo.getText().strip();
+        if (text.equals(w.memo())) return;
+        List<Waypoint> wps = new ArrayList<>(r.waypoints());
+        wps.set(wpIndex, w.withMemo(text));
+        List<Route> next = new ArrayList<>(map.routes());
+        next.set(routeIndex, r.withWaypoints(wps));
+        commit(map.withRoutes(next), "경유지 메모를 저장했습니다");
+    }
+
+    private void showDraftStatus(int points) {
+        if (points < 0) { updateViewStatus(null); return; }
+        viewStatus.setText("파밍 루트 그리는 중   ·   경유지 " + points + "개   ·   클릭: 추가   ·   Enter: 완료"
+                + (points < 2 ? " (경유지 2개 이상 필요)" : "") + "   ·   Esc: 취소   ·   Ctrl+Z: 마지막 지우기");
     }
 
     // ---------------------------------------------------------------- 마커 종류 편집
@@ -526,6 +597,7 @@ public final class App {
     private void back() {
         switch (screen) {
             case VIEW -> {
+                if (mapView.isDrawingRoute()) { mapView.cancelRouteDrawing(); return; }
                 if (!markerSearch.getText().isEmpty()) { markerSearch.setText(""); return; }
                 openMaps(game);
                 mapsScreen.list.setSelectedValue(map, true);

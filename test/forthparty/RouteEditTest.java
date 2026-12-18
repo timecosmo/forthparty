@@ -1,0 +1,182 @@
+package forthparty;
+
+import javax.swing.*;
+import java.awt.*;
+import java.awt.event.InputEvent;
+import java.awt.event.MouseEvent;
+import java.awt.image.BufferedImage;
+import java.nio.file.*;
+import java.util.*;
+import java.util.List;
+
+/** 맵 화면에서 루트 만들기·편집·되돌리기 테스트 */
+public class RouteEditTest {
+    /** 지도 화면이 App에 알리는 동작을 기록하는 가짜 */
+    static final class Recorder implements MapView.Actions {
+        List<Waypoint> finished;
+        int routesChangedCalls;
+        List<Route> lastRoutes;
+        int markerMoves;
+        public void moved(List<Marker> m) { markerMoves++; }
+        public void add(MarkerType t, double x, double y) { }
+        public void edit(int i) { }
+        public void delete(int i) { }
+        public void imageDropped(java.io.File f) { }
+        public void routesChanged(List<Route> r, String msg) { routesChangedCalls++; lastRoutes = r; }
+        public void finishRoute(List<Waypoint> w) { finished = w; }
+        public void editRoute(int r) { }
+        public void editWaypoint(int r, int w) { }
+        public void draftChanged(int points) { }
+    }
+
+    static MapView view(Recorder rec, List<Route> routes) {
+        MapView v = new MapView();
+        v.setSize(300, 300);
+        v.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 12));
+        v.setContent(new BufferedImage(1000, 1000, BufferedImage.TYPE_INT_RGB), List.of(), true, "");
+        v.setRoutes(routes);
+        v.setActions(rec);
+        return v;
+    }
+
+    static void press(MapView v, int x, int y) { v.dispatchEvent(new MouseEvent(v, MouseEvent.MOUSE_PRESSED, 0, InputEvent.BUTTON1_DOWN_MASK, x, y, 1, false, MouseEvent.BUTTON1)); }
+    static void drag(MapView v, int x, int y) { v.dispatchEvent(new MouseEvent(v, MouseEvent.MOUSE_DRAGGED, 0, InputEvent.BUTTON1_DOWN_MASK, x, y, 1, false, MouseEvent.BUTTON1)); }
+    static void release(MapView v, int x, int y) { v.dispatchEvent(new MouseEvent(v, MouseEvent.MOUSE_RELEASED, 0, 0, x, y, 1, false, MouseEvent.BUTTON1)); }
+    static void click(MapView v, int x, int y) { press(v, x, y); release(v, x, y); }
+
+    public static void main(String[] args) throws Exception {
+        SwingUtilities.invokeAndWait(RouteEditTest::viewTests);
+        appUndoTests();
+        Check.done();
+    }
+
+    static void viewTests() {
+        // 경유지 2개 찍고 완료
+        Recorder rec = new Recorder();
+        MapView v = view(rec, List.of());
+        v.startRouteDrawing();
+        click(v, 100, 100);
+        click(v, 200, 200);
+        v.finishRouteDrawing();
+        Check.that("drawTwoAndFinish: 2 waypoints", rec.finished != null && rec.finished.size() == 2);
+        Check.that("drawTwoAndFinish: position", rec.finished != null && Math.abs(rec.finished.get(0).x() - 1 / 3.0) < 0.01);
+        Check.that("drawTwoAndFinish: mode ends", !v.isDrawingRoute());
+
+        // 경유지 1개로는 완료 안 됨
+        rec = new Recorder();
+        v = view(rec, List.of());
+        v.startRouteDrawing();
+        click(v, 100, 100);
+        v.finishRouteDrawing();
+        Check.that("oneWaypointNotSaved: no route", rec.finished == null);
+        Check.that("oneWaypointNotSaved: still drawing", v.isDrawingRoute());
+
+        // 그리는 중 되돌리기는 마지막 임시 경유지만
+        rec = new Recorder();
+        v = view(rec, List.of());
+        v.startRouteDrawing();
+        click(v, 100, 100);
+        click(v, 150, 100);
+        Check.that("undoDraft: removed", v.undoDraftPoint() && v.draft().size() == 1);
+        Check.that("undoDraft: no history change", rec.routesChangedCalls == 0);
+        v.cancelRouteDrawing();
+        Check.that("cancel ends drawing", !v.isDrawingRoute() && rec.finished == null);
+
+        // 그리는 중 끌기는 지도 이동이지 경유지가 아님
+        rec = new Recorder();
+        v = view(rec, List.of());
+        v.startRouteDrawing();
+        press(v, 100, 100);
+        drag(v, 130, 120);
+        drag(v, 150, 140);
+        release(v, 150, 140);
+        Check.that("dragDuringDrawPans", v.draft().isEmpty());
+
+        // 경유지 끌어 옮기기
+        Route r = new Route("r", Route.nextColor(0), List.of(new Waypoint(0.2, 0.2, ""), new Waypoint(0.6, 0.2, "")));
+        rec = new Recorder();
+        v = view(rec, List.of(r));
+        press(v, 60, 60);
+        drag(v, 80, 90);
+        drag(v, 90, 120);
+        release(v, 90, 120);
+        Check.that("dragWaypoint: one change", rec.routesChangedCalls == 1);
+        Check.that("dragWaypoint: moved", rec.lastRoutes != null && Math.abs(rec.lastRoutes.get(0).waypoints().get(0).y() - 0.4) < 0.01);
+
+        // 경유지 2개짜리 루트는 경유지 삭제 불가
+        rec = new Recorder();
+        v = view(rec, List.of(r));
+        JPopupMenu menu = v.buildPopup(60, 60);
+        JMenuItem del = item(menu, "경유지 삭제");
+        Check.that("cannotDeleteBelowTwo", del != null && !del.isEnabled());
+        Check.that("waypoint menu has route delete", item(menu, "루트 삭제") != null);
+        Check.that("segment menu offers insert", item(v.buildPopup(120, 61), "여기에 경유지 끼워 넣기") != null);
+        Check.that("empty spot offers new route", item(v.buildPopup(150, 250), "여기서 새 파밍 루트 시작") != null);
+    }
+
+    static JMenuItem item(JPopupMenu m, String prefix) {
+        if (m == null) return null;
+        for (Component c : m.getComponents()) if (c instanceof JMenuItem it && it.getText().startsWith(prefix)) return it;
+        return null;
+    }
+
+    /** App: 되돌리기가 마커+루트를 한 묶음으로, 그리는 중 되돌리기는 기록을 건드리지 않음 */
+    static void appUndoTests() throws Exception {
+        Path dir = Files.createTempDirectory("fp-undo");
+        Store store = new Store(dir);
+        Game game = new Game("g", "게임", MarkerType.defaults());
+        store.saveGame(game);
+        GameMap map = new GameMap("g", "m", "맵", List.of());
+        store.saveMap(map);
+        store.setImage(map, new BufferedImage(1000, 1000, BufferedImage.TYPE_INT_RGB));   // 루트는 지도 이미지가 있어야 그릴 수 있다
+        App[] app = new App[1];
+        SwingUtilities.invokeAndWait(() -> { Theme.apply(false, null); app[0] = new App(store); });
+        call(app[0], "openMaps", Game.class, game);
+        call(app[0], "openView", GameMap.class, map);
+        var commit = App.class.getDeclaredMethod("commit", GameMap.class, String.class);
+        commit.setAccessible(true);
+        SwingUtilities.invokeAndWait(() -> {
+            try {
+                GameMap cur = (GameMap) field(app[0], "map");
+                commit.invoke(app[0], cur.withMarkers(List.of(new Marker("EXTRACT", 0.5, 0.5, "a", ""))), "t");
+                cur = (GameMap) field(app[0], "map");
+                commit.invoke(app[0], cur.withRoutes(List.of(new Route("r", Route.nextColor(0), List.of(new Waypoint(0.1, 0.1, ""), new Waypoint(0.2, 0.2, ""))))), "t");
+            } catch (Exception e) { throw new RuntimeException(e); }
+        });
+        GameMap saved = store.listMaps(game).get(0);
+        Check.that("app: commit saved both", saved.markers().size() == 1 && saved.routes().size() == 1);
+
+        // 그리는 중 Ctrl+Z
+        MapView mv = (MapView) field(app[0], "mapView");
+        var img = MapView.class.getDeclaredField("img");
+        img.setAccessible(true);
+        long t0 = System.currentTimeMillis();
+        while (img.get(mv) == null && System.currentTimeMillis() - t0 < 10000) Thread.sleep(30);   // 지도는 따로 읽으므로 기다린다
+        Check.that("app: map image loaded", img.get(mv) != null);
+        SwingUtilities.invokeAndWait(() -> { mv.setSize(300, 300); mv.startRouteDrawing(); click(mv, 100, 100); click(mv, 150, 150); });
+        call0(app[0], "undo");
+        Check.that("app: undo while drawing removes draft point", mv.draft().size() == 1);
+        Check.that("app: undo while drawing keeps history", store.listMaps(game).get(0).routes().size() == 1);
+        SwingUtilities.invokeAndWait(mv::cancelRouteDrawing);
+
+        call0(app[0], "undo");
+        call0(app[0], "undo");
+        GameMap after = store.listMaps(game).get(0);
+        Check.that("undoRestoresMarkersAndRoutes", after.markers().isEmpty() && after.routes().isEmpty());
+        call0(app[0], "redo");
+        call0(app[0], "redo");
+        after = store.listMaps(game).get(0);
+        Check.that("redo restores both", after.markers().size() == 1 && after.routes().size() == 1);
+        SwingUtilities.invokeAndWait(() -> { try { ((JFrame) field(app[0], "frame")).dispose(); } catch (Exception ignored) { } });
+    }
+
+    static Object field(Object o, String n) throws Exception { var f = App.class.getDeclaredField(n); f.setAccessible(true); return f.get(o); }
+    static void call(Object o, String m, Class<?> t, Object a) throws Exception {
+        var me = App.class.getDeclaredMethod(m, t); me.setAccessible(true);
+        SwingUtilities.invokeAndWait(() -> { try { me.invoke(o, a); } catch (Exception e) { throw new RuntimeException(e); } });
+    }
+    static void call0(Object o, String m) throws Exception {
+        var me = App.class.getDeclaredMethod(m); me.setAccessible(true);
+        SwingUtilities.invokeAndWait(() -> { try { me.invoke(o); } catch (Exception e) { throw new RuntimeException(e); } });
+    }
+}
