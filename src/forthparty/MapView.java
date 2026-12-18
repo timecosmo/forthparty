@@ -54,6 +54,7 @@ final class MapView extends JComponent {
     private int[] dragWp;                  // 끌고 있는 경유지 {루트, 경유지}
     private int[] hoverWp;                 // 마우스가 올라간 경유지
     private boolean movedFar;              // 누른 뒤 4px 넘게 움직였는지 (클릭과 끌기 구분)
+    private boolean readOnly;              // 오버레이용: 보기·확대·이동만, 편집은 모두 막음
     private List<MarkerType> menuTypes = List.of();
     private Function<String, MarkerType> types = MarkerType::unknown;
     private boolean markersEnabled;
@@ -91,7 +92,7 @@ final class MapView extends JComponent {
                 if (!SwingUtilities.isLeftMouseButton(e)) return;
                 dragIndex = -1;
                 dragWp = null;
-                if (draft == null) {
+                if (draft == null && !readOnly) {
                     dragIndex = markerAt(e.getPoint());
                     if (dragIndex < 0) dragWp = waypointAt(e.getX(), e.getY());
                 }
@@ -178,6 +179,7 @@ final class MapView extends JComponent {
             }
             @Override public void mouseClicked(MouseEvent e) {
                 if (!SwingUtilities.isLeftMouseButton(e) || e.getClickCount() != 2 || draft != null) return;
+                if (readOnly) { fit(); return; }
                 int m = markerAt(e.getPoint());
                 int[] w = m < 0 ? waypointAt(e.getX(), e.getY()) : null;
                 if (m >= 0 && actions != null) actions.edit(m);
@@ -208,7 +210,7 @@ final class MapView extends JComponent {
 
         // 탐색기에서 이미지 파일을 끌어다 놓으면 지도 이미지로 지정
         setTransferHandler(new TransferHandler() {
-            @Override public boolean canImport(TransferSupport t) { return t.isDataFlavorSupported(DataFlavor.javaFileListFlavor); }
+            @Override public boolean canImport(TransferSupport t) { return !readOnly && t.isDataFlavorSupported(DataFlavor.javaFileListFlavor); }
             @Override public boolean importData(TransferSupport t) {
                 if (!canImport(t) || actions == null) return false;
                 try {
@@ -263,8 +265,14 @@ final class MapView extends JComponent {
 
     // ------------------------------------------------------------ 루트 그리기
 
+    /** 켜면 확대·이동·마우스 오버만 되고, 마커·루트 편집과 우클릭 메뉴는 모두 꺼진다 (오버레이용) */
+    void setReadOnly(boolean v) {
+        readOnly = v;
+        if (v) cancelRouteDrawing();
+    }
+
     void startRouteDrawing() {
-        if (img == null) return;
+        if (img == null || readOnly) return;
         draft = new ArrayList<>();
         hovered = -1;          // 이전에 마우스가 올라가 있던 마커·경유지 이름표는 지운다
         hoverWp = null;
@@ -478,7 +486,7 @@ final class MapView extends JComponent {
 
     /** 우클릭 위치에 맞는 메뉴. 보여줄 게 없으면 null */
     JPopupMenu buildPopup(int x, int y) {
-        if (img == null || !markersEnabled || actions == null) return null;
+        if (img == null || !markersEnabled || actions == null || readOnly) return null;
         JPopupMenu menu = new JPopupMenu();
         if (draft != null) {
             JMenuItem done = item("완료 (Enter)", () -> finishRouteDrawing());

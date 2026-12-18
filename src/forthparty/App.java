@@ -49,6 +49,8 @@ public final class App {
     private final Deque<GameMap> undo = new ArrayDeque<>();
     private final Deque<GameMap> redo = new ArrayDeque<>();
     private final JCheckBox routeBox = new JCheckBox("파밍 루트", true);
+    private final JToggleButton overlayBtn = new JToggleButton("오버레이");
+    private OverlayWindow overlay;   // 켜져 있을 때만 있음
 
     private Game game;      // 현재 게임
     private GameMap map;    // 현재 맵
@@ -82,6 +84,9 @@ public final class App {
 
         frame.setContentPane(content);
         frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+        frame.addWindowListener(new WindowAdapter() {
+            @Override public void windowClosing(WindowEvent e) { if (overlay != null) overlay.closeAndSave(); }
+        });
         frame.setSize(1180, 780);
         frame.setLocationByPlatform(true);
         showGames();
@@ -236,6 +241,10 @@ public final class App {
         routeBtn.setFocusable(false);
         routeBtn.setToolTipText("지도를 클릭해 경유지를 이어 갑니다 · Enter 완료 · Esc 취소");
         routeBtn.addActionListener(e -> { if (!routeBox.isSelected()) routeBox.doClick(); mapView.startRouteDrawing(); });
+        overlayBtn.setFocusable(false);
+        overlayBtn.setToolTipText("지금 맵을 게임 위 구석에 작은 반투명 창으로 띄웁니다 (게임은 창 모드·테두리 없는 창 모드)");
+        overlayBtn.addActionListener(e -> setOverlay(overlayBtn.isSelected()));
+        headRight.add(overlayBtn);
         headRight.add(routeBtn);
         headRight.add(labels);
         headRight.add(typesBtn);
@@ -298,6 +307,7 @@ public final class App {
         applyGameTypes();
         loadImage(null);
         mapView.setRoutes(m.routes());
+        if (overlay != null) overlay.showMap(game, m, currentImage());   // 오버레이는 지금 보는 맵을 따라간다
         undo.clear();
         redo.clear();
         markerSearch.setText("");
@@ -429,6 +439,7 @@ public final class App {
         map = next;
         mapView.setMarkers(map.markers());
         mapView.setRoutes(map.routes());
+        if (overlay != null && overlay.shows(map)) overlay.updateData(game, map);
         updateKindCounts();
         updateViewStatus(message);
     }
@@ -474,6 +485,24 @@ public final class App {
         commit(map.withRoutes(next), "경유지 메모를 저장했습니다");
     }
 
+    // ---------------------------------------------------------------- 오버레이
+
+    private void setOverlay(boolean on) {
+        if (on && overlay == null && map != null) {
+            overlay = new OverlayWindow(store);
+            overlay.setOnClose(() -> { overlay = null; overlayBtn.setSelected(false); });
+            overlay.showMap(game, map, currentImage());
+            overlay.setVisible(true);
+            updateViewStatus("오버레이를 띄웠습니다 · 게임은 창 모드나 테두리 없는 창 모드여야 위에 보입니다");
+        } else if (!on && overlay != null) {
+            overlay.closeAndSave();
+        }
+        overlayBtn.setSelected(overlay != null);
+    }
+
+    /** 지금 맵의 지도 이미지가 메모리에 올라와 있으면 그것 (아직 읽는 중이면 null) */
+    private BufferedImage currentImage() { return map != null && key(map).equals(loadedKey) ? loadedImage : null; }
+
     private void showDraftStatus(int points) {
         if (points < 0) { updateViewStatus(null); return; }
         viewStatus.setText("파밍 루트 그리는 중   ·   경유지 " + points + "개   ·   클릭: 추가   ·   Enter: 완료"
@@ -494,7 +523,12 @@ public final class App {
             store.saveGame(updated);
             if (game != null && game.id().equals(updated.id())) game = updated;
             switch (screen) {
-                case VIEW -> { applyGameTypes(); updateKindCounts(); updateViewStatus("마커 종류를 저장했습니다"); }
+                case VIEW -> {
+                    applyGameTypes();
+                    updateKindCounts();
+                    if (overlay != null && overlay.shows(map)) overlay.updateData(game, map);
+                    updateViewStatus("마커 종류를 저장했습니다");
+                }
                 case MAPS -> openMaps(updated);
                 default -> { showGames(); gamesScreen.list.setSelectedValue(updated, true); }
             }
@@ -563,6 +597,8 @@ public final class App {
         String k = key(target);
         if (k.equals(loadedKey)) {                       // 이미 메모리에 있는 이미지
             mapView.setContent(loadedImage, target.markers(), true, "이미지를 읽을 수 없습니다");
+            mapView.setRoutes(target.routes());
+            if (overlay != null && overlay.shows(target)) overlay.showMap(game, target, loadedImage);
             if (message != null) updateViewStatus(message);
             return;
         }
@@ -584,6 +620,8 @@ public final class App {
                 loadedKey = k;
                 loadedImage = img;
                 mapView.setContent(img, map.markers(), true, "이미지를 읽을 수 없습니다");
+                mapView.setRoutes(map.routes());
+                if (overlay != null && overlay.shows(map)) overlay.showMap(game, map, img);
                 if (message != null) updateViewStatus(message);
             }
         };
