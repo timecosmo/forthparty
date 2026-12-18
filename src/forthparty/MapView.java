@@ -261,7 +261,12 @@ final class MapView extends JComponent {
         repaint();
     }
 
-    void setRoutes(List<Route> routes) { this.routes = routes; hoverWp = null; repaint(); }
+    void setRoutes(List<Route> routes) {
+        this.routes = routes;
+        hoverWp = null;
+        dragWp = null;   // 끄는 도중 목록이 바뀌면(예: Ctrl+Z) 그 끌기는 버린다: 옛 번호로 엉뚱한 경유지를 건드리지 않게
+        repaint();
+    }
 
     // ------------------------------------------------------------ 루트 그리기
 
@@ -282,6 +287,15 @@ final class MapView extends JComponent {
     }
 
     boolean isDrawingRoute() { return draft != null; }
+
+    /** 이름 창을 취소했을 때처럼, 찍어 둔 경유지 그대로 다시 그리는 상태로 */
+    void resumeRouteDrawing(List<Waypoint> waypoints) {
+        startRouteDrawing();
+        if (draft == null) return;
+        draft.addAll(waypoints);
+        if (actions != null) actions.draftChanged(draft.size());
+        repaint();
+    }
 
     List<Waypoint> draft() { return draft == null ? List.of() : List.copyOf(draft); }
 
@@ -346,7 +360,13 @@ final class MapView extends JComponent {
         return List.copyOf(next);
     }
     void setShowRoutes(boolean v) { showRoutes = v; repaint(); }
-    void setMarkers(List<Marker> markers) { this.markers = markers; hovered = -1; refreshHits(); repaint(); }
+    void setMarkers(List<Marker> markers) {
+        this.markers = markers;
+        hovered = -1;
+        dragIndex = -1;  // 끄는 도중 목록이 바뀌면 그 끌기는 버린다
+        refreshHits();
+        repaint();
+    }
     void setActions(Actions a) { actions = a; }
     void setShowLabels(boolean v) { showLabels = v; repaint(); }
     void setHighlight(String q) { highlight = q == null ? "" : q.trim(); refreshHits(); repaint(); }

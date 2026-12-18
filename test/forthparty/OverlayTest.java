@@ -20,6 +20,10 @@ public class OverlayTest {
         Check.that("fitOnScreen mostly outside -> default", OverlayWindow.fitOnScreen(new Rectangle(1800, 100, 360, 240), screen, def).equals(home));
         Rectangle mostlyIn = new Rectangle(1700, 100, 360, 240);   // 61% 보임 → 그대로
         Check.that("fitOnScreen mostly inside -> kept", OverlayWindow.fitOnScreen(mostlyIn, screen, def).equals(mostlyIn));
+        List<Rectangle> twoScreens = List.of(screen, new Rectangle(1920, 0, 1920, 1080));
+        Rectangle onSecond = new Rectangle(2500, 100, 360, 240);
+        Check.that("fitOnScreen second monitor -> kept", OverlayWindow.fitOnScreen(onSecond, twoScreens, def).equals(onSecond));
+        Check.that("fitOnScreen beyond all monitors -> primary default", OverlayWindow.fitOnScreen(new Rectangle(5000, 100, 360, 240), twoScreens, def).equals(home));
         Rectangle inside = new Rectangle(100, 600, 400, 300);
         Check.that("fitOnScreen inside -> kept", OverlayWindow.fitOnScreen(inside, screen, def).equals(inside));
 

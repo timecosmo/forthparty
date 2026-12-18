@@ -240,7 +240,7 @@ public final class App {
         JButton routeBtn = new JButton("새 파밍 루트");
         routeBtn.setFocusable(false);
         routeBtn.setToolTipText("지도를 클릭해 경유지를 이어 갑니다 · Enter 완료 · Esc 취소");
-        routeBtn.addActionListener(e -> { if (!routeBox.isSelected()) routeBox.doClick(); mapView.startRouteDrawing(); });
+        routeBtn.addActionListener(e -> mapView.startRouteDrawing());
         overlayBtn.setFocusable(false);
         overlayBtn.setToolTipText("지금 맵을 게임 위 구석에 작은 반투명 창으로 띄웁니다 (게임은 창 모드·테두리 없는 창 모드)");
         overlayBtn.addActionListener(e -> setOverlay(overlayBtn.isSelected()));
@@ -448,11 +448,19 @@ public final class App {
 
     private void saveNewRoute(List<Waypoint> waypoints) {
         int n = map.routes().size();
-        RouteDialog.show(frame, "파밍 루트 저장", new Route("루트 " + (n + 1), Route.nextColor(n), waypoints)).ifPresentOrElse(r -> {
+        afterRouteDialog(RouteDialog.show(frame, "파밍 루트 저장", new Route("루트 " + (n + 1), Route.nextColor(n), waypoints)), waypoints);
+    }
+
+    /** 이름 창 결과 처리. 취소하면 찍어 둔 경유지를 버리지 않고 다시 그리는 상태로 돌려놓는다 */
+    private void afterRouteDialog(Optional<Route> result, List<Waypoint> waypoints) {
+        if (result.isPresent()) {
             List<Route> next = new ArrayList<>(map.routes());
-            next.add(r);
-            commit(map.withRoutes(next), "파밍 루트 '" + r.name() + "'를 저장했습니다");
-        }, () -> updateViewStatus("파밍 루트를 저장하지 않았습니다"));
+            next.add(result.get());
+            commit(map.withRoutes(next), "파밍 루트 '" + result.get().name() + "'를 저장했습니다");
+        } else {
+            mapView.resumeRouteDrawing(waypoints);
+            viewStatus.setText("저장을 취소했습니다 · 경유지 " + waypoints.size() + "개를 그대로 이어서 그릴 수 있습니다 · Enter: 다시 저장 · Esc: 루트 버리기");
+        }
     }
 
     private void editRouteInfo(int index) {
@@ -505,6 +513,8 @@ public final class App {
 
     private void showDraftStatus(int points) {
         if (points < 0) { updateViewStatus(null); return; }
+        // 루트를 숨긴 채로 그리기 시작하면, 끝낸 루트가 안 보여 사라진 것처럼 보이므로 표시를 다시 켠다
+        if (points == 0 && !routeBox.isSelected()) routeBox.doClick();
         viewStatus.setText("파밍 루트 그리는 중   ·   경유지 " + points + "개   ·   클릭: 추가   ·   Enter: 완료"
                 + (points < 2 ? " (경유지 2개 이상 필요)" : "") + "   ·   Esc: 취소   ·   Ctrl+Z: 마지막 지우기");
     }

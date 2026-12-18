@@ -103,6 +103,33 @@ public class RouteEditTest {
         Check.that("dragWaypoint: one change", rec.routesChangedCalls == 1);
         Check.that("dragWaypoint: moved", rec.lastRoutes != null && Math.abs(rec.lastRoutes.get(0).waypoints().get(0).y() - 0.4) < 0.01);
 
+        // 끄는 도중 (되돌리기 등으로) 루트 목록이 바뀌면 그 끌기는 버린다
+        rec = new Recorder();
+        v = view(rec, List.of(r));
+        press(v, 60, 60);
+        drag(v, 70, 80);
+        v.setRoutes(List.of());   // 예: Ctrl+Z 로 루트가 사라짐
+        boolean threw = false;
+        try { drag(v, 90, 120); release(v, 90, 120); } catch (RuntimeException ex) { threw = true; }
+        Check.that("staleDragIgnored: no exception", !threw);
+        Check.that("staleDragIgnored: no commit", rec.routesChangedCalls == 0);
+        rec = new Recorder();
+        v = view(rec, List.of());
+        v.setMarkers(List.of(new Marker("EXTRACT", 0.5, 0.5, "a", "")));
+        press(v, 150, 150);
+        drag(v, 170, 170);
+        v.setMarkers(List.of());
+        threw = false;
+        try { drag(v, 180, 180); release(v, 180, 180); } catch (RuntimeException ex) { threw = true; }
+        Check.that("staleMarkerDragIgnored", !threw && rec.markerMoves == 0);
+
+        // 이름 창을 취소하면 같은 경유지로 다시 그리는 상태
+        rec = new Recorder();
+        v = view(rec, List.of());
+        List<Waypoint> wps = List.of(new Waypoint(0.1, 0.1, ""), new Waypoint(0.2, 0.2, ""), new Waypoint(0.3, 0.3, ""));
+        v.resumeRouteDrawing(wps);
+        Check.that("resumeRouteDrawing restores draft", v.isDrawingRoute() && v.draft().equals(wps));
+
         // 경유지 2개짜리 루트는 경유지 삭제 불가
         rec = new Recorder();
         v = view(rec, List.of(r));
@@ -157,6 +184,23 @@ public class RouteEditTest {
         call0(app[0], "undo");
         Check.that("app: undo while drawing removes draft point", mv.draft().size() == 1);
         Check.that("app: undo while drawing keeps history", store.listMaps(game).get(0).routes().size() == 1);
+        SwingUtilities.invokeAndWait(mv::cancelRouteDrawing);
+
+        // 이름 창 취소 → 경유지가 그대로 남아 다시 그리는 상태
+        List<Waypoint> drawn = List.of(new Waypoint(0.1, 0.1, ""), new Waypoint(0.4, 0.4, ""));
+        var after0 = App.class.getDeclaredMethod("afterRouteDialog", Optional.class, List.class);
+        after0.setAccessible(true);
+        SwingUtilities.invokeAndWait(() -> { try { after0.invoke(app[0], Optional.empty(), drawn); } catch (Exception e) { throw new RuntimeException(e); } });
+        Check.that("app: cancelled name dialog keeps the drawing", mv.isDrawingRoute() && mv.draft().equals(drawn));
+        Check.that("app: cancelled name dialog saves nothing", store.listMaps(game).get(0).routes().size() == 1);
+        SwingUtilities.invokeAndWait(mv::cancelRouteDrawing);
+
+        // 루트를 숨긴 상태에서 그리기 시작 → 루트 표시가 다시 켜짐 (끝낸 루트가 사라져 보이지 않게)
+        JCheckBox routeBox = (JCheckBox) field(app[0], "routeBox");
+        SwingUtilities.invokeAndWait(() -> { routeBox.doClick(); });
+        Check.that("app: routes hidden", !routeBox.isSelected());
+        SwingUtilities.invokeAndWait(mv::startRouteDrawing);
+        Check.that("app: starting a route shows routes again", routeBox.isSelected());
         SwingUtilities.invokeAndWait(mv::cancelRouteDrawing);
 
         call0(app[0], "undo");

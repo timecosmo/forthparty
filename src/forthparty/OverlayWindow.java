@@ -4,6 +4,8 @@ import javax.swing.*;
 import java.awt.*;
 import java.awt.event.*;
 import java.awt.image.BufferedImage;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -118,8 +120,7 @@ final class OverlayWindow extends JWindow {
         grip.setVisible(false);
 
         // 저장된 위치·크기·투명도·고정 불러오기
-        Rectangle screen = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
-        setBounds(fitOnScreen(parseBounds(store.setting("overlay.bounds", "")), screen, DEFAULT_SIZE));
+        setBounds(fitOnScreen(parseBounds(store.setting("overlay.bounds", "")), screens(), DEFAULT_SIZE));
         try { opacity.setValue((int) Math.round(Double.parseDouble(store.setting("overlay.opacity", "0.75")) * 100)); }
         catch (NumberFormatException e) { opacity.setValue(75); }
         percent.setText(opacity.getValue() + "%");
@@ -183,11 +184,32 @@ final class OverlayWindow extends JWindow {
      * 저장된 위치가 지금 화면에서 절반 넘게 벗어나 있으면(모니터를 뺀 경우 등) 기본 위치(오른쪽 위)로.
      */
     static Rectangle fitOnScreen(Rectangle saved, Rectangle screen, Dimension def) {
-        Rectangle home = new Rectangle(screen.x + screen.width - def.width - MARGIN, screen.y + MARGIN, def.width, def.height);
+        return fitOnScreen(saved, List.of(screen), def);
+    }
+
+    /**
+     * 모니터가 여러 대일 때: 어느 한 모니터에라도 절반 넘게 보이면 그 자리 그대로,
+     * 아니면 첫 번째(주) 모니터의 오른쪽 위.
+     */
+    static Rectangle fitOnScreen(Rectangle saved, List<Rectangle> screens, Dimension def) {
+        Rectangle primary = screens.get(0);
+        Rectangle home = new Rectangle(primary.x + primary.width - def.width - MARGIN, primary.y + MARGIN, def.width, def.height);
         if (saved == null || saved.width <= 0 || saved.height <= 0) return home;
-        Rectangle visible = saved.intersection(screen);
-        double visibleArea = visible.isEmpty() ? 0 : (double) visible.width * visible.height;
-        return visibleArea < 0.5 * saved.width * saved.height ? home : saved;
+        for (Rectangle screen : screens) {
+            Rectangle visible = saved.intersection(screen);
+            double visibleArea = visible.isEmpty() ? 0 : (double) visible.width * visible.height;
+            if (visibleArea >= 0.5 * saved.width * saved.height) return saved;
+        }
+        return home;
+    }
+
+    /** 연결된 모니터들의 영역. 첫 번째는 주 모니터의 작업 영역(작업 표시줄 제외) */
+    private static List<Rectangle> screens() {
+        GraphicsEnvironment ge = GraphicsEnvironment.getLocalGraphicsEnvironment();
+        List<Rectangle> out = new ArrayList<>();
+        out.add(ge.getMaximumWindowBounds());
+        for (GraphicsDevice d : ge.getScreenDevices()) out.add(d.getDefaultConfiguration().getBounds());
+        return out;
     }
 
     private static Rectangle parseBounds(String s) {
