@@ -2,3 +2,4 @@ out/
 *.tmp
 *.class
 *_실행용.zip
+build/

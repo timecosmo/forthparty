@@ -88,7 +88,7 @@ final class Store {
                 String fn = f.getFileName().toString();
                 String id = fn.substring(0, fn.length() - ".properties".length());
                 Properties p = read(f);
-                out.add(new GameMap(g.id(), id, p.getProperty("name", id), readMarkers(p)));
+                out.add(new GameMap(g.id(), id, p.getProperty("name", id), readMarkers(p), readRoutes(p)));
             }
         }
         out.sort(Comparator.comparing(GameMap::name, String.CASE_INSENSITIVE_ORDER));
@@ -99,6 +99,7 @@ final class Store {
         Properties p = new Properties();
         p.setProperty("name", m.name());
         writeMarkers(p, m.markers());
+        writeRoutes(p, m.routes());
         write(mapsDir(m.gameId()).resolve(m.id() + ".properties"), p);
     }
 
@@ -157,6 +158,7 @@ final class Store {
         p.setProperty("format", SHARE_FORMAT);
         p.setProperty("name", m.name());
         writeMarkers(p, m.markers());
+        writeRoutes(p, m.routes());
         // 받는 사람 게임에 없는 종류도 같은 모양·색으로 보이도록, 이 맵에 쓰인 종류를 함께 담는다
         Set<String> used = new LinkedHashSet<>();
         m.markers().forEach(x -> used.add(x.typeId()));
@@ -194,7 +196,7 @@ final class Store {
         String name = p.getProperty("name", "가져온 맵");
         String base = name;
         if (listMaps(g).stream().anyMatch(x -> x.name().equals(base))) name += " (가져옴)";
-        GameMap m = new GameMap(g.id(), newId("m_"), name, readMarkers(p));
+        GameMap m = new GameMap(g.id(), newId("m_"), name, readMarkers(p), readRoutes(p));
         saveMap(m);
         String ext = p.getProperty("imageExt", "").toLowerCase(Locale.ROOT);
         if (p.containsKey("image") && Arrays.asList(IMAGE_EXTS).contains(ext)) {
@@ -218,6 +220,28 @@ final class Store {
             catch (RuntimeException ignored) { /* 깨진 줄은 건너뜀 */ }
         }
         return List.copyOf(markers);
+    }
+
+    /** route.N = 이름|색, route.N.wp.M = x|y|메모. 경유지가 2개 미만이거나 깨진 루트는 버린다 */
+    private static List<Route> readRoutes(Properties p) {
+        List<Route> routes = new ArrayList<>();
+        for (int i = 0; p.containsKey("route." + i); i++) {
+            try {
+                Route r = Route.parseHeader(p.getProperty("route." + i));
+                List<Waypoint> wps = new ArrayList<>();
+                for (int j = 0; p.containsKey("route." + i + ".wp." + j); j++) wps.add(Waypoint.parse(p.getProperty("route." + i + ".wp." + j)));
+                if (wps.size() >= 2) routes.add(r.withWaypoints(wps));
+            } catch (RuntimeException ignored) { /* 깨진 루트는 건너뜀 */ }
+        }
+        return List.copyOf(routes);
+    }
+
+    private static void writeRoutes(Properties p, List<Route> routes) {
+        for (int i = 0; i < routes.size(); i++) {
+            Route r = routes.get(i);
+            p.setProperty("route." + i, r.serializeHeader());
+            for (int j = 0; j < r.waypoints().size(); j++) p.setProperty("route." + i + ".wp." + j, r.waypoints().get(j).serialize());
+        }
     }
 
     private static void writeMarkers(Properties p, List<Marker> markers) {
