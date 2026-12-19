@@ -6,34 +6,34 @@ import java.awt.geom.*;
 import java.util.List;
 
 /**
- * 마커 종류 하나 (예: 탈출구). 게임마다 자기 종류 목록을 갖는다.
- * 색뿐 아니라 모양(form)으로도 구분되게 해서 색을 구분하기 어려워도 알아볼 수 있게 한다.
+ * One marker type (e.g. Extraction). Each game has its own list of types.
+ * Types differ by shape (form) as well as color, so they can be told apart even without color vision.
  */
 record MarkerType(String id, String label, Color color, Form form) {
 
     enum Form {
-        CIRCLE("원"), SQUARE("사각형"), TRIANGLE("삼각형"), DIAMOND("마름모"), STAR("별"), HEXAGON("육각형"), CROSS("십자");
+        CIRCLE("Circle"), SQUARE("Square"), TRIANGLE("Triangle"), DIAMOND("Diamond"), STAR("Star"), HEXAGON("Hexagon"), CROSS("Cross");
 
         final String label;
         Form(String label) { this.label = label; }
         @Override public String toString() { return label; }
     }
 
-    /** 새 게임에 처음 들어가는 기본 종류. id는 예전 버전 데이터(EXTRACT 등)와 같아서 기존 마커가 그대로 읽힌다 */
+    /** Default types for a new game. The ids match older data (EXTRACT, ...) so existing markers still load */
     static List<MarkerType> defaults() {
         return List.of(
-                new MarkerType("EXTRACT", "탈출구", new Color(0x3DDC84), Form.CIRCLE),
-                new MarkerType("KEY", "열쇠/잠긴 곳", new Color(0xFFD23F), Form.SQUARE),
-                new MarkerType("LOOT", "루팅", new Color(0xB57BFF), Form.DIAMOND),
-                new MarkerType("ENEMY", "적", new Color(0xFF4D4D), Form.TRIANGLE),
-                new MarkerType("QUEST", "퀘스트", new Color(0x4DC3FF), Form.STAR),
-                new MarkerType("DANGER", "위험", new Color(0xFF8A3D), Form.CROSS),
-                new MarkerType("OTHER", "기타", new Color(0xC8C8C8), Form.HEXAGON));
+                new MarkerType("EXTRACT", "Extraction", new Color(0x3DDC84), Form.CIRCLE),
+                new MarkerType("KEY", "Key / Locked", new Color(0xFFD23F), Form.SQUARE),
+                new MarkerType("LOOT", "Loot", new Color(0xB57BFF), Form.DIAMOND),
+                new MarkerType("ENEMY", "Enemy", new Color(0xFF4D4D), Form.TRIANGLE),
+                new MarkerType("QUEST", "Quest", new Color(0x4DC3FF), Form.STAR),
+                new MarkerType("DANGER", "Danger", new Color(0xFF8A3D), Form.CROSS),
+                new MarkerType("OTHER", "Other", new Color(0xC8C8C8), Form.HEXAGON));
     }
 
-    /** 종류 목록에서 지워진 종류를 쓰는 마커용 */
+    /** For markers whose type was removed from the list */
     static MarkerType unknown(String id) {
-        return new MarkerType(id, "알 수 없는 종류", new Color(0x8A8A8A), Form.CIRCLE);
+        return new MarkerType(id, "Unknown type", new Color(0x8A8A8A), Form.CIRCLE);
     }
 
     MarkerType withLabel(String l) { return new MarkerType(id, l, color, form); }
@@ -42,7 +42,7 @@ record MarkerType(String id, String label, Color color, Form form) {
 
     @Override public String toString() { return label; }
 
-    /** 저장 형식: id|이름|#RRGGBB|모양 */
+    /** Saved as id|label|#RRGGBB|form */
     String serialize() {
         return id + "|" + label.replace('|', '/') + "|" + String.format("#%06X", color.getRGB() & 0xFFFFFF) + "|" + form.name();
     }
@@ -54,7 +54,7 @@ record MarkerType(String id, String label, Color color, Form form) {
         return new MarkerType(p[0], p[1], Color.decode(p[2]), f);
     }
 
-    /** 중심 (cx, cy), 크기 r 인 도형. 모양마다 눈으로 보이는 크기가 비슷하도록 조금씩 보정 */
+    /** Shape centered at (cx, cy) with size r. Each form is scaled slightly so all look about the same size */
     static Shape outline(Form f, double cx, double cy, double r) {
         return switch (f) {
             case CIRCLE -> new Ellipse2D.Double(cx - r, cy - r, 2 * r, 2 * r);

@@ -2,9 +2,9 @@ package forthparty;
 
 import java.util.List;
 
-/** 게임 안의 맵 하나 + 내가 찍은 마커들 + 파밍 루트들 */
+/** One map in a game, with the user's markers and farming routes */
 record GameMap(String gameId, String id, String name, List<Marker> markers, List<Route> routes) {
-    /** 루트 없이 만드는 경우 (예전 코드·새 맵) */
+    /** Without routes (older code, new maps) */
     GameMap(String gameId, String id, String name, List<Marker> markers) { this(gameId, id, name, markers, List.of()); }
 
     GameMap withName(String n) { return new GameMap(gameId, id, n, markers, routes); }

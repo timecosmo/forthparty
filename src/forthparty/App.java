@@ -8,27 +8,28 @@ import javax.swing.filechooser.FileNameExtensionFilter;
 import java.awt.*;
 import java.awt.event.*;
 import java.awt.image.BufferedImage;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.List;
 import java.util.function.Consumer;
 
 /**
- * forthparty — 게임 목록 → 맵 목록 → 맵 마킹.
- * 단축키: Enter 열기 · Esc 뒤로 · Ctrl+Z 되돌리기 · Ctrl+Y 다시 하기 · Ctrl+F 검색 · Ctrl+L 이름 전체 표시 · Ctrl+T 항상 위
+ * forthparty - game list -> map list -> map marking.
+ * Shortcuts: Enter open, Esc back, Ctrl+Z undo, Ctrl+Y redo, Ctrl+F search, Ctrl+L show all labels, Ctrl+T always on top
  */
 public final class App {
     private static final String GAMES = "games", MAPS = "maps", VIEW = "view";
     private static final int UNDO_LIMIT = 100;
 
     private final Store store;
-    // 지도 이미지는 지금 보고 있는 맵 하나만 메모리에 둔다 (큰 이미지가 맵마다 쌓이지 않게)
+    // Keep only the image of the map being viewed in memory (large images must not pile up per map)
     private String loadedKey;
     private BufferedImage loadedImage;
     private SwingWorker<BufferedImage, Void> imageLoader;
-    /** 맵 목록에 "이미지 없음"을 표시하기 위한 정보. 목록을 열 때 한 번만 디스크를 확인한다 */
+    /** Which maps have an image, for the "no image" note in the map list. Checked on disk once when the list opens */
     private final Set<String> mapsWithImage = new HashSet<>();
-    private static final String NO_IMAGE_HINT = "맵 이미지가 없습니다\n\n게임 지도를 캡처한 뒤 여기서 Ctrl+V 로 붙여넣거나\n이미지 파일을 이 화면에 끌어다 놓으세요\n(오른쪽 위 '맵 이미지 지정…'으로 파일을 고를 수도 있습니다)";
+    private static final String NO_IMAGE_HINT = "No map image yet\n\nCapture the in-game map and press Ctrl+V here,\nor drop an image file onto this area\n(you can also pick a file with 'Set map image...' at the top right)";
 
     private final JFrame frame = new JFrame("forthparty");
     private final CardLayout cards = new CardLayout();
@@ -45,15 +46,15 @@ public final class App {
     private final JPanel typeFilters = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
     private final Map<String, JCheckBox> typeBoxes = new LinkedHashMap<>();
 
-    // 되돌리기 / 다시 하기: 바뀌기 전 맵 상태(마커 + 루트)를 통째로 쌓아 둔다. 불변 객체라 복사 비용이 작다
+    // Undo / redo: keep the whole map state (markers + routes) before each change. Immutable, so copies are cheap
     private final Deque<GameMap> undo = new ArrayDeque<>();
     private final Deque<GameMap> redo = new ArrayDeque<>();
-    private final JCheckBox routeBox = new JCheckBox("파밍 루트", true);
-    private final JToggleButton overlayBtn = new JToggleButton("오버레이");
-    private OverlayWindow overlay;   // 켜져 있을 때만 있음
+    private final JCheckBox routeBox = new JCheckBox("Routes", true);
+    private final JToggleButton overlayBtn = new JToggleButton("Overlay");
+    private OverlayWindow overlay;   // only while it is open
 
-    private Game game;      // 현재 게임
-    private GameMap map;    // 현재 맵
+    private Game game;      // current game
+    private GameMap map;    // current map
 
     App(Store store) {
         this.store = store;
@@ -63,13 +64,13 @@ public final class App {
         root.add(mapsScreen.panel, MAPS);
         root.add(buildViewScreen(), VIEW);
 
-        JToggleButton darkBtn = new JToggleButton("어두운 테마", Theme.isDark());
+        JToggleButton darkBtn = new JToggleButton("Dark theme", Theme.isDark());
         darkBtn.setFocusable(false);
         darkBtn.addActionListener(e -> {
             Theme.apply(darkBtn.isSelected(), frame);
             save(() -> store.putSetting("theme", darkBtn.isSelected() ? "dark" : "light"));
         });
-        JToggleButton onTop = new JToggleButton("항상 위");
+        JToggleButton onTop = new JToggleButton("Always on top");
         onTop.setFocusable(false);
         onTop.addActionListener(e -> frame.setAlwaysOnTop(onTop.isSelected()));
         JPanel top = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 2));
@@ -92,20 +93,20 @@ public final class App {
         showGames();
     }
 
-    // ================================================================ 1. 게임 목록
+    // ================================================================ 1. game list
 
     private void buildGamesScreen() {
-        gamesScreen.init("게임 목록", null, "게임 추가", this::openMaps);
+        gamesScreen.init("Games", null, "Add game", this::openMaps);
         gamesScreen.list.setCellRenderer(new DefaultListCellRenderer() {
             @Override public Component getListCellRendererComponent(JList<?> l, Object v, int i, boolean s, boolean f) {
                 Game g = (Game) v;
-                super.getListCellRendererComponent(l, g.name() + "   · 마커 종류 " + g.types().size() + "개", i, s, f);
+                super.getListCellRendererComponent(l, g.name() + "   - " + g.types().size() + " marker types", i, s, f);
                 setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
                 return this;
             }
         });
         gamesScreen.onAdd = () -> {
-            String name = ask("게임 이름", "");
+            String name = ask("Game name", "");
             if (name == null) return;
             Game g = new Game(store.newId("g_"), name, MarkerType.defaults());
             save(() -> store.saveGame(g));
@@ -113,16 +114,16 @@ public final class App {
             gamesScreen.list.setSelectedValue(g, true);
         };
         gamesScreen.onRename = g -> {
-            String name = ask("게임 이름 변경", g.name());
+            String name = ask("Rename game", g.name());
             if (name != null) { save(() -> store.saveGame(g.withName(name))); showGames(); }
         };
         gamesScreen.onDelete = g -> {
-            if (confirm("'" + g.name() + "' 게임과 안의 맵·마커를 모두 삭제할까요?")) {
+            if (confirm("Delete the game '" + g.name() + "' with all its maps and markers?")) {
                 save(() -> store.deleteGame(g));
                 showGames();
             }
         };
-        gamesScreen.extraButton("마커 종류…", () -> {
+        gamesScreen.extraButton("Marker types...", () -> {
             Game g = gamesScreen.list.getSelectedValue();
             if (g != null) editTypes(g);
         });
@@ -130,28 +131,28 @@ public final class App {
 
     private void showGames() {
         try { gamesScreen.setItems(store.listGames()); } catch (Exception e) { error(e); }
-        gamesScreen.hint.setText("Enter 또는 더블클릭으로 열기");
+        gamesScreen.hint.setText("Enter or double-click to open");
         switchTo(GAMES);
         gamesScreen.list.requestFocusInWindow();
     }
 
-    // ================================================================ 2. 맵 목록
+    // ================================================================ 2. map list
 
     private void buildMapsScreen() {
-        mapsScreen.init("", "← 게임 목록", "맵 추가", this::openView);
+        mapsScreen.init("", "< Games", "Add map", this::openView);
         mapsScreen.onBack = this::showGames;
         mapsScreen.list.setCellRenderer(new DefaultListCellRenderer() {
             @Override public Component getListCellRendererComponent(JList<?> l, Object v, int i, boolean s, boolean f) {
                 GameMap m = (GameMap) v;
-                String extra = (mapsWithImage.contains(m.id()) ? "" : "  · 이미지 없음")
-                        + (m.markers().isEmpty() ? "" : "  · 마커 " + m.markers().size());
+                String extra = (mapsWithImage.contains(m.id()) ? "" : "  - no image")
+                        + (m.markers().isEmpty() ? "" : "  - " + m.markers().size() + " markers");
                 super.getListCellRendererComponent(l, m.name() + extra, i, s, f);
                 setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
                 return this;
             }
         });
         mapsScreen.onAdd = () -> {
-            String name = ask("맵 이름", "");
+            String name = ask("Map name", "");
             if (name == null) return;
             GameMap m = new GameMap(game.id(), store.newId("m_"), name, List.of());
             save(() -> store.saveMap(m));
@@ -159,18 +160,18 @@ public final class App {
             mapsScreen.list.setSelectedValue(m, true);
         };
         mapsScreen.onRename = m -> {
-            String name = ask("맵 이름 변경", m.name());
+            String name = ask("Rename map", m.name());
             if (name != null) { save(() -> store.saveMap(m.withName(name))); openMaps(game); }
         };
         mapsScreen.onDelete = m -> {
-            if (confirm("'" + m.name() + "' 맵과 마커 " + m.markers().size() + "개를 삭제할까요?")) {
+            if (confirm("Delete the map '" + m.name() + "' and its " + m.markers().size() + " markers?")) {
                 save(() -> store.deleteMap(m));
                 if (key(m).equals(loadedKey)) { loadedKey = null; loadedImage = null; }
                 openMaps(game);
             }
         };
-        mapsScreen.extraButton("가져오기…", this::importMap);
-        mapsScreen.extraButton("내보내기…", this::exportMap);
+        mapsScreen.extraButton("Import...", this::importMap);
+        mapsScreen.extraButton("Export...", this::exportMap);
     }
 
     private void openMaps(Game g) {
@@ -182,54 +183,54 @@ public final class App {
             for (GameMap m : maps) if (store.imageFor(m).isPresent()) mapsWithImage.add(m.id());
             mapsScreen.setItems(maps);
         } catch (Exception e) { error(e); }
-        mapsScreen.hint.setText("Enter 또는 더블클릭으로 열기 · Esc 뒤로");
+        mapsScreen.hint.setText("Enter or double-click to open - Esc to go back");
         switchTo(MAPS);
         mapsScreen.list.requestFocusInWindow();
     }
 
-    /** 선택한 맵을 .fpmap 파일 하나로 저장 → 친구에게 전달 */
+    /** Save the selected map as one .fpmap file to give to a friend */
     private void exportMap() {
         GameMap m = mapsScreen.list.getSelectedValue();
         if (m == null) return;
         JFileChooser fc = new JFileChooser();
-        fc.setFileFilter(new FileNameExtensionFilter("forthparty 맵 (." + Store.SHARE_EXT + ")", Store.SHARE_EXT));
+        fc.setFileFilter(new FileNameExtensionFilter("forthparty map (." + Store.SHARE_EXT + ")", Store.SHARE_EXT));
         fc.setSelectedFile(new java.io.File(m.name().replaceAll("[\\\\/:*?\"<>|]", "_") + "." + Store.SHARE_EXT));
         if (fc.showSaveDialog(frame) != JFileChooser.APPROVE_OPTION) return;
         Path out = fc.getSelectedFile().toPath();
         if (!out.toString().endsWith("." + Store.SHARE_EXT)) out = out.resolveSibling(out.getFileName() + "." + Store.SHARE_EXT);
         Path target = out;
         save(() -> store.exportMap(game, m, target));
-        mapsScreen.hint.setText("내보냄: " + target.getFileName() + " (마커 " + m.markers().size() + "개)");
+        mapsScreen.hint.setText("Exported: " + target.getFileName() + " (" + m.markers().size() + " markers)");
     }
 
-    /** 받은 .fpmap 파일을 현재 게임에 새 맵으로 추가 (없는 마커 종류도 함께 추가됨) */
+    /** Add a received .fpmap file to the current game as a new map (missing marker types are added too) */
     private void importMap() {
         JFileChooser fc = new JFileChooser();
-        fc.setFileFilter(new FileNameExtensionFilter("forthparty 맵 (." + Store.SHARE_EXT + ")", Store.SHARE_EXT));
+        fc.setFileFilter(new FileNameExtensionFilter("forthparty map (." + Store.SHARE_EXT + ")", Store.SHARE_EXT));
         if (fc.showOpenDialog(frame) != JFileChooser.APPROVE_OPTION) return;
         try {
             GameMap m = store.importMap(game, fc.getSelectedFile().toPath());
             openMaps(game);
             mapsScreen.list.setSelectedValue(m, true);
-            mapsScreen.hint.setText("가져옴: " + m.name() + " (마커 " + m.markers().size() + "개)");
+            mapsScreen.hint.setText("Imported: " + m.name() + " (" + m.markers().size() + " markers)");
         } catch (Exception e) { error(e); }
     }
 
-    // ================================================================ 3. 맵 화면 (마킹)
+    // ================================================================ 3. map view (marking)
 
     private JPanel buildViewScreen() {
-        JButton back = new JButton("← 맵 목록");
+        JButton back = new JButton("< Maps");
         back.setFocusable(false);
         back.addActionListener(e -> back());
         viewTitle.setFont(viewTitle.getFont().deriveFont(Font.BOLD, 20f));
 
-        JButton typesBtn = new JButton("마커 종류…");
+        JButton typesBtn = new JButton("Marker types...");
         typesBtn.setFocusable(false);
         typesBtn.addActionListener(e -> editTypes(game));
-        JButton imgBtn = new JButton("맵 이미지 지정…");
+        JButton imgBtn = new JButton("Set map image...");
         imgBtn.setFocusable(false);
         imgBtn.addActionListener(e -> chooseImage());
-        JToggleButton labels = new JToggleButton("이름 전체 표시");
+        JToggleButton labels = new JToggleButton("Show all labels");
         labels.setFocusable(false);
         labels.addActionListener(e -> mapView.setShowLabels(labels.isSelected()));
 
@@ -237,12 +238,12 @@ public final class App {
         head.add(back, BorderLayout.WEST);
         head.add(viewTitle, BorderLayout.CENTER);
         JPanel headRight = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
-        JButton routeBtn = new JButton("새 파밍 루트");
+        JButton routeBtn = new JButton("New route");
         routeBtn.setFocusable(false);
-        routeBtn.setToolTipText("지도를 클릭해 경유지를 이어 갑니다 · Enter 완료 · Esc 취소");
+        routeBtn.setToolTipText("Click the map to add waypoints - Enter to finish - Esc to cancel");
         routeBtn.addActionListener(e -> mapView.startRouteDrawing());
         overlayBtn.setFocusable(false);
-        overlayBtn.setToolTipText("지금 맵을 게임 위 구석에 작은 반투명 창으로 띄웁니다 (게임은 창 모드·테두리 없는 창 모드)");
+        overlayBtn.setToolTipText("Show this map in a small translucent window above the game (game must be windowed or borderless)");
         overlayBtn.addActionListener(e -> setOverlay(overlayBtn.isSelected()));
         headRight.add(overlayBtn);
         headRight.add(routeBtn);
@@ -251,14 +252,14 @@ public final class App {
         headRight.add(imgBtn);
         head.add(headRight, BorderLayout.EAST);
 
-        // 마커 검색: 입력하는 즉시 맞는 마커만 강조 (이름·메모·종류, 초성 가능)
+        // Marker search: highlights matching markers as you type (name, memo, type; Hangul initials work too)
         markerSearch.getDocument().addDocumentListener(new DocumentListener() {
             public void insertUpdate(DocumentEvent e) { searchChanged(); }
             public void removeUpdate(DocumentEvent e) { searchChanged(); }
             public void changedUpdate(DocumentEvent e) { searchChanged(); }
         });
         JPanel searchBox = new JPanel(new BorderLayout(6, 0));
-        searchBox.add(new JLabel("검색"), BorderLayout.WEST);
+        searchBox.add(new JLabel("Search"), BorderLayout.WEST);
         searchBox.add(markerSearch, BorderLayout.CENTER);
 
         JPanel filterRow = new JPanel(new BorderLayout(8, 0));
@@ -271,7 +272,7 @@ public final class App {
 
         mapView.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
         mapView.setActions(new MapView.Actions() {
-            public void moved(List<Marker> markers) { commit(map.withMarkers(markers), "마커를 옮겼습니다"); }
+            public void moved(List<Marker> markers) { commit(map.withMarkers(markers), "Moved a marker"); }
             public void routesChanged(List<Route> routes, String message) { commit(map.withRoutes(routes), message); }
             public void finishRoute(List<Waypoint> waypoints) { saveNewRoute(waypoints); }
             public void editRoute(int route) { editRouteInfo(route); }
@@ -303,11 +304,11 @@ public final class App {
 
     private void openView(GameMap m) {
         map = m;
-        viewTitle.setText(game.name() + "  ›  " + m.name());
+        viewTitle.setText(game.name() + "  >  " + m.name());
         applyGameTypes();
         loadImage(null);
         mapView.setRoutes(m.routes());
-        if (overlay != null) overlay.showMap(game, m, currentImage());   // 오버레이는 지금 보는 맵을 따라간다
+        if (overlay != null) overlay.showMap(game, m, currentImage());   // the overlay follows the map being viewed
         undo.clear();
         redo.clear();
         markerSearch.setText("");
@@ -317,12 +318,12 @@ public final class App {
         mapView.requestFocusInWindow();
     }
 
-    /** 현재 게임의 마커 종류로 필터 체크박스와 우클릭 메뉴를 다시 만든다 */
+    /** Rebuild the filter check boxes and the right-click menu from the current game's marker types */
     private void applyGameTypes() {
         mapView.setTypes(game.types(), game::type);
         typeFilters.removeAll();
         typeBoxes.clear();
-        // 맨 앞: 파밍 루트 표시/숨김
+        // First: show / hide routes
         if (routeBox.getActionListeners().length == 0) {
             routeBox.setFocusable(false);
             routeBox.addActionListener(e -> mapView.setShowRoutes(routeBox.isSelected()));
@@ -336,7 +337,7 @@ public final class App {
             typeFilters.add(cb);
             mapView.setTypeVisible(t.id(), true);
         }
-        JButton showAll = new JButton("전체 표시"), hideAll = new JButton("전체 숨김");
+        JButton showAll = new JButton("Show all"), hideAll = new JButton("Hide all");
         for (JButton b : new JButton[]{showAll, hideAll}) { b.setFocusable(false); b.setMargin(new Insets(2, 8, 2, 8)); typeFilters.add(b); }
         showAll.addActionListener(e -> game.types().forEach(t -> setTypeVisible(t, true)));
         hideAll.addActionListener(e -> game.types().forEach(t -> setTypeVisible(t, false)));
@@ -351,11 +352,11 @@ public final class App {
         mapView.setTypeVisible(t.id(), on);
     }
 
-    /** 체크박스 옆 종류별 개수 갱신 (예: "탈출구 2") */
+    /** Update the count next to each type's check box (e.g. "Extraction 2") */
     private void updateKindCounts() {
         Map<String, Integer> n = new HashMap<>();
         for (Marker m : map.markers()) n.merge(m.typeId(), 1, Integer::sum);
-        routeBox.setText("파밍 루트 " + map.routes().size());
+        routeBox.setText("Routes " + map.routes().size());
         for (MarkerType t : game.types()) {
             JCheckBox cb = typeBoxes.get(t.id());
             if (cb != null) cb.setText(t.label() + " " + n.getOrDefault(t.id(), 0));
@@ -370,41 +371,41 @@ public final class App {
     private void updateViewStatus(String message) {
         String q = markerSearch.getText().trim();
         StringBuilder sb = new StringBuilder();
-        if (message != null) sb.append(message).append("   ·   ");
-        if (!q.isEmpty()) sb.append("'").append(q).append("' 일치 ")
-                .append(map.markers().stream().filter(m -> MapView.hit(m, game.type(m.typeId()), q)).count()).append("개   ·   ");
-        sb.append("마커 ").append(map.markers().size()).append("개   ·   우클릭: 추가   ·   드래그: 옮기기   ·   더블클릭: 편집   ·   휠: 확대   ·   ")
-                .append("Ctrl+Z: 되돌리기").append(undo.isEmpty() ? "" : " (" + undo.size() + ")").append("   ·   Ctrl+F: 검색");
+        if (message != null) sb.append(message).append("   -   ");
+        if (!q.isEmpty()) sb.append("'").append(q).append("' matches ")
+                .append(map.markers().stream().filter(m -> MapView.hit(m, game.type(m.typeId()), q)).count()).append("   -   ");
+        sb.append(map.markers().size()).append(" markers   -   Right-click: add   -   Drag: move   -   Double-click: edit   -   Wheel: zoom   -   ")
+                .append("Ctrl+Z: undo").append(undo.isEmpty() ? "" : " (" + undo.size() + ")").append("   -   Ctrl+F: search");
         viewStatus.setText(sb.toString());
     }
 
-    // ---------------------------------------------------------------- 마커 변경 (모두 commit을 거쳐 저장 + 되돌리기 기록)
+    // ---------------------------------------------------------------- marker changes (all go through commit: save + undo history)
 
     private void addMarker(MarkerType type, double x, double y) {
-        MarkerDialog.show(frame, "마커 추가", new Marker(type.id(), x, y, "", ""), game.types(), type).ifPresent(m -> {
+        MarkerDialog.show(frame, "Add marker", new Marker(type.id(), x, y, "", ""), game.types(), type).ifPresent(m -> {
             List<Marker> next = new ArrayList<>(map.markers());
             next.add(m);
-            commit(map.withMarkers(next), "마커를 추가했습니다");
+            commit(map.withMarkers(next), "Added a marker");
         });
     }
 
     private void editMarker(int index) {
         Marker old = map.markers().get(index);
-        MarkerDialog.show(frame, "마커 편집", old, game.types(), game.type(old.typeId())).ifPresent(m -> {
+        MarkerDialog.show(frame, "Edit marker", old, game.types(), game.type(old.typeId())).ifPresent(m -> {
             if (m.equals(old)) return;
             List<Marker> next = new ArrayList<>(map.markers());
             next.set(index, m);
-            commit(map.withMarkers(next), "마커를 고쳤습니다");
+            commit(map.withMarkers(next), "Edited a marker");
         });
     }
 
     private void deleteMarker(int index) {
         List<Marker> next = new ArrayList<>(map.markers());
         next.remove(index);
-        commit(map.withMarkers(next), "마커를 삭제했습니다 (Ctrl+Z로 되돌리기)");
+        commit(map.withMarkers(next), "Deleted a marker (Ctrl+Z to undo)");
     }
 
-    /** 맵 상태(마커·루트)를 바꾸고 즉시 저장. 바뀌기 전 상태는 되돌리기용으로 쌓는다 */
+    /** Change the map state (markers, routes) and save at once. The previous state goes on the undo stack */
     private void commit(GameMap next, String message) {
         undo.push(map);
         if (undo.size() > UNDO_LIMIT) undo.removeLast();
@@ -414,17 +415,17 @@ public final class App {
 
     private void undo() {
         if (!VIEW.equals(screen)) return;
-        // 루트를 그리는 중이면 마지막 임시 경유지만 지운다 (저장된 기록은 그대로)
+        // While drawing a route, only remove the last draft waypoint (saved history stays)
         if (mapView.isDrawingRoute()) { mapView.undoDraftPoint(); return; }
         if (undo.isEmpty()) return;
         redo.push(map);
-        persist(undo.pop(), "되돌렸습니다");
+        persist(undo.pop(), "Undone");
     }
 
     private void redo() {
         if (!VIEW.equals(screen) || mapView.isDrawingRoute() || redo.isEmpty()) return;
         undo.push(map);
-        persist(redo.pop(), "다시 했습니다");
+        persist(redo.pop(), "Redone");
     }
 
     private void persist(GameMap next, String message) {
@@ -432,7 +433,7 @@ public final class App {
             store.saveMap(next);
         } catch (Exception e) {
             error(e);
-            mapView.setMarkers(map.markers()); // 저장 실패 시 화면을 원래대로
+            mapView.setMarkers(map.markers()); // if saving fails, restore the view
             mapView.setRoutes(map.routes());
             return;
         }
@@ -444,32 +445,32 @@ public final class App {
         updateViewStatus(message);
     }
 
-    // ---------------------------------------------------------------- 파밍 루트
+    // ---------------------------------------------------------------- farming routes
 
     private void saveNewRoute(List<Waypoint> waypoints) {
         int n = map.routes().size();
-        afterRouteDialog(RouteDialog.show(frame, "파밍 루트 저장", new Route("루트 " + (n + 1), Route.nextColor(n), waypoints)), waypoints);
+        afterRouteDialog(RouteDialog.show(frame, "Save route", new Route("Route " + (n + 1), Route.nextColor(n), waypoints)), waypoints);
     }
 
-    /** 이름 창 결과 처리. 취소하면 찍어 둔 경유지를 버리지 않고 다시 그리는 상태로 돌려놓는다 */
+    /** Handle the name dialog. On cancel, keep the waypoints and return to drawing instead of throwing them away */
     private void afterRouteDialog(Optional<Route> result, List<Waypoint> waypoints) {
         if (result.isPresent()) {
             List<Route> next = new ArrayList<>(map.routes());
             next.add(result.get());
-            commit(map.withRoutes(next), "파밍 루트 '" + result.get().name() + "'를 저장했습니다");
+            commit(map.withRoutes(next), "Saved route '" + result.get().name() + "'");
         } else {
             mapView.resumeRouteDrawing(waypoints);
-            viewStatus.setText("저장을 취소했습니다 · 경유지 " + waypoints.size() + "개를 그대로 이어서 그릴 수 있습니다 · Enter: 다시 저장 · Esc: 루트 버리기");
+            viewStatus.setText("Save cancelled - your " + waypoints.size() + " waypoints are kept, keep drawing - Enter: save again - Esc: discard route");
         }
     }
 
     private void editRouteInfo(int index) {
         Route old = map.routes().get(index);
-        RouteDialog.show(frame, "루트 이름·색", old).ifPresent(r -> {
+        RouteDialog.show(frame, "Route name and color", old).ifPresent(r -> {
             if (r.equals(old)) return;
             List<Route> next = new ArrayList<>(map.routes());
             next.set(index, r);
-            commit(map.withRoutes(next), "루트를 고쳤습니다");
+            commit(map.withRoutes(next), "Edited a route");
         });
     }
 
@@ -480,20 +481,20 @@ public final class App {
         memo.setLineWrap(true);
         memo.setWrapStyleWord(true);
         JPanel panel = new JPanel(new BorderLayout(0, 6));
-        panel.add(new JLabel(r.name() + " · " + (wpIndex + 1) + "번 경유지 메모"), BorderLayout.NORTH);
+        panel.add(new JLabel(r.name() + " - waypoint #" + (wpIndex + 1) + " memo"), BorderLayout.NORTH);
         panel.add(new JScrollPane(memo), BorderLayout.CENTER);
         SwingUtilities.invokeLater(memo::requestFocusInWindow);
-        if (JOptionPane.showConfirmDialog(frame, panel, "경유지 메모", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) return;
+        if (JOptionPane.showConfirmDialog(frame, panel, "Waypoint memo", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) return;
         String text = memo.getText().strip();
         if (text.equals(w.memo())) return;
         List<Waypoint> wps = new ArrayList<>(r.waypoints());
         wps.set(wpIndex, w.withMemo(text));
         List<Route> next = new ArrayList<>(map.routes());
         next.set(routeIndex, r.withWaypoints(wps));
-        commit(map.withRoutes(next), "경유지 메모를 저장했습니다");
+        commit(map.withRoutes(next), "Saved the waypoint memo");
     }
 
-    // ---------------------------------------------------------------- 오버레이
+    // ---------------------------------------------------------------- overlay
 
     private void setOverlay(boolean on) {
         if (on && overlay == null && map != null) {
@@ -501,25 +502,25 @@ public final class App {
             overlay.setOnClose(() -> { overlay = null; overlayBtn.setSelected(false); });
             overlay.showMap(game, map, currentImage());
             overlay.setVisible(true);
-            updateViewStatus("오버레이를 띄웠습니다 · 게임은 창 모드나 테두리 없는 창 모드여야 위에 보입니다");
+            updateViewStatus("Overlay opened - the game must be windowed or borderless for it to show on top");
         } else if (!on && overlay != null) {
             overlay.closeAndSave();
         }
         overlayBtn.setSelected(overlay != null);
     }
 
-    /** 지금 맵의 지도 이미지가 메모리에 올라와 있으면 그것 (아직 읽는 중이면 null) */
+    /** The current map's image if it is already in memory (null while still loading) */
     private BufferedImage currentImage() { return map != null && key(map).equals(loadedKey) ? loadedImage : null; }
 
     private void showDraftStatus(int points) {
         if (points < 0) { updateViewStatus(null); return; }
-        // 루트를 숨긴 채로 그리기 시작하면, 끝낸 루트가 안 보여 사라진 것처럼 보이므로 표시를 다시 켠다
+        // Starting a route while routes are hidden would make the finished route seem to vanish, so show routes again
         if (points == 0 && !routeBox.isSelected()) routeBox.doClick();
-        viewStatus.setText("파밍 루트 그리는 중   ·   경유지 " + points + "개   ·   클릭: 추가   ·   Enter: 완료"
-                + (points < 2 ? " (경유지 2개 이상 필요)" : "") + "   ·   Esc: 취소   ·   Ctrl+Z: 마지막 지우기");
+        viewStatus.setText("Drawing a route   -   " + points + " waypoints   -   Click: add   -   Enter: finish"
+                + (points < 2 ? " (needs 2 or more)" : "") + "   -   Esc: cancel   -   Ctrl+Z: remove last");
     }
 
-    // ---------------------------------------------------------------- 마커 종류 편집
+    // ---------------------------------------------------------------- marker type editing
 
     private void editTypes(Game g) {
         try {
@@ -537,7 +538,7 @@ public final class App {
                     applyGameTypes();
                     updateKindCounts();
                     if (overlay != null && overlay.shows(map)) overlay.updateData(game, map);
-                    updateViewStatus("마커 종류를 저장했습니다");
+                    updateViewStatus("Saved the marker types");
                 }
                 case MAPS -> openMaps(updated);
                 default -> { showGames(); gamesScreen.list.setSelectedValue(updated, true); }
@@ -547,22 +548,22 @@ public final class App {
 
     private void chooseImage() {
         JFileChooser fc = new JFileChooser();
-        fc.setFileFilter(new FileNameExtensionFilter("이미지 (png, jpg, gif)", "png", "jpg", "jpeg", "gif"));
+        fc.setFileFilter(new FileNameExtensionFilter("Images (png, jpg, gif)", "png", "jpg", "jpeg", "gif"));
         if (fc.showOpenDialog(frame) != JFileChooser.APPROVE_OPTION) return;
         setImageFromFile(fc.getSelectedFile().toPath());
     }
 
-    /** 파일 선택 또는 끌어다 놓기로 받은 이미지 파일을 지도로 지정 */
+    /** Use an image file from the file chooser or a drop as the map image */
     private void setImageFromFile(Path file) {
         if (!VIEW.equals(screen)) return;
-        if (!Store.isImageFile(file)) { error(new Exception("png, jpg, gif 이미지 파일만 넣을 수 있습니다")); return; }
+        if (!Store.isImageFile(file)) { error(new Exception("Only png, jpg and gif images can be used")); return; }
         if (!confirmReplaceImage()) return;
         try { store.setImage(map, file); } catch (Exception e) { error(e); return; }
         loadedKey = null;
-        loadImage("지도 이미지를 지정했습니다");
+        loadImage("Map image set");
     }
 
-    /** Ctrl+V: 클립보드의 캡처 이미지(또는 복사한 이미지 파일)를 지도로 지정 */
+    /** Ctrl+V: use the captured image (or a copied image file) on the clipboard as the map image */
     private void pasteImage() {
         if (!VIEW.equals(screen)) return;
         try {
@@ -575,61 +576,61 @@ public final class App {
                 g.dispose();
                 if (img.getWidth(null) <= 0 || !confirmReplaceImage()) return;
                 store.setImage(map, copy);
-                // 방금 붙여넣은 이미지를 그대로 화면에 쓴다 (저장한 파일을 다시 읽지 않음)
+                // Use the pasted image directly (no need to read back the saved file)
                 loadedKey = key(map);
                 loadedImage = copy;
-                loadImage("붙여넣은 이미지를 지도로 지정했습니다");
+                loadImage("Pasted image set as the map image");
             } else if (clip.isDataFlavorAvailable(java.awt.datatransfer.DataFlavor.javaFileListFlavor)) {
                 List<?> files = (List<?>) clip.getData(java.awt.datatransfer.DataFlavor.javaFileListFlavor);
                 if (!files.isEmpty()) setImageFromFile(((java.io.File) files.get(0)).toPath());
             } else {
-                updateViewStatus("클립보드에 이미지가 없습니다 (지도를 캡처한 뒤 Ctrl+V)");
+                updateViewStatus("No image on the clipboard (capture the map, then Ctrl+V)");
             }
         } catch (Exception e) { error(e); }
     }
 
-    /** 이미 지도와 마커가 있으면, 실수로 바꾸지 않도록 한 번 물어본다 */
+    /** If the map already has an image and markers, ask once so it is not replaced by accident */
     private boolean confirmReplaceImage() {
         if (store.imageFor(map).isEmpty() || map.markers().isEmpty()) return true;
         return JOptionPane.showConfirmDialog(frame,
-                "이 맵에는 이미 지도 이미지와 마커 " + map.markers().size() + "개가 있습니다.\n"
-                        + "다른 구도의 이미지로 바꾸면 마커 위치가 지도와 어긋날 수 있습니다. 바꿀까요?",
-                "지도 이미지 바꾸기", JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION;
+                "This map already has an image and " + map.markers().size() + " markers.\n"
+                        + "An image with a different framing can misalign the markers. Replace it?",
+                "Replace map image", JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION;
     }
 
     /**
-     * 현재 맵의 지도 이미지를 화면에 올린다.
-     * 큰 이미지는 읽는 데 시간이 걸리므로 별도 스레드에서 읽고, 그동안 화면이 멈추지 않게 "불러오는 중"을 보여준다.
+     * Put the current map's image on screen.
+     * Large images take time to read, so they are read on a background thread while "Loading" is shown.
      */
     private void loadImage(String message) {
         if (imageLoader != null) imageLoader.cancel(false);
         GameMap target = map;
         String k = key(target);
-        if (k.equals(loadedKey)) {                       // 이미 메모리에 있는 이미지
-            mapView.setContent(loadedImage, target.markers(), true, "이미지를 읽을 수 없습니다");
+        if (k.equals(loadedKey)) {                       // image already in memory
+            mapView.setContent(loadedImage, target.markers(), true, "Could not read the image");
             mapView.setRoutes(target.routes());
             if (overlay != null && overlay.shows(target)) overlay.showMap(game, target, loadedImage);
             if (message != null) updateViewStatus(message);
             return;
         }
         loadedKey = null;
-        loadedImage = null;                              // 이전 맵의 이미지는 메모리에서 내려놓는다
+        loadedImage = null;                              // release the previous map's image
         Optional<Path> file = store.imageFor(target);
         if (file.isEmpty()) { mapView.setContent(null, target.markers(), true, NO_IMAGE_HINT); return; }
-        mapView.setContent(null, target.markers(), true, "지도를 불러오는 중…");
+        mapView.setContent(null, target.markers(), true, "Loading the map...");
         imageLoader = new SwingWorker<>() {
             @Override protected BufferedImage doInBackground() throws Exception {
                 BufferedImage raw = ImageIO.read(file.get().toFile());
                 return raw == null ? null : MapView.toFastFormat(raw);
             }
             @Override protected void done() {
-                // 읽는 사이에 다른 맵으로 갔으면 버린다
+                // Ignore the result if the user moved to another map meanwhile
                 if (isCancelled() || map == null || !k.equals(key(map))) return;
                 BufferedImage img = null;
                 try { img = get(); } catch (Exception ignored) { }
                 loadedKey = k;
                 loadedImage = img;
-                mapView.setContent(img, map.markers(), true, "이미지를 읽을 수 없습니다");
+                mapView.setContent(img, map.markers(), true, "Could not read the image");
                 mapView.setRoutes(map.routes());
                 if (overlay != null && overlay.shows(map)) overlay.showMap(game, map, img);
                 if (message != null) updateViewStatus(message);
@@ -640,7 +641,7 @@ public final class App {
 
     private static String key(GameMap m) { return m.gameId() + "/" + m.id(); }
 
-    // ================================================================ 공통
+    // ================================================================ common
 
     private void back() {
         switch (screen) {
@@ -664,7 +665,7 @@ public final class App {
     }
 
     private boolean confirm(String msg) {
-        return JOptionPane.showConfirmDialog(frame, msg, "삭제", JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION;
+        return JOptionPane.showConfirmDialog(frame, msg, "Delete", JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION;
     }
 
     private interface IoAction { void run() throws Exception; }
@@ -674,7 +675,7 @@ public final class App {
     }
 
     private void error(Exception e) {
-        JOptionPane.showMessageDialog(frame, "오류: " + e.getMessage(), "forthparty", JOptionPane.ERROR_MESSAGE);
+        JOptionPane.showMessageDialog(frame, "Error: " + e.getMessage(), "forthparty", JOptionPane.ERROR_MESSAGE);
     }
 
     private static void bind(JComponent c, String key, Runnable action) {
@@ -684,7 +685,7 @@ public final class App {
         });
     }
 
-    /** 게임 목록 / 맵 목록 화면이 공유하는 "제목 + 목록 + 버튼" 화면 */
+    /** Screen shared by the game list and map list: title + list + buttons */
     private static final class ListScreen<T> {
         final JPanel panel = new JPanel(new BorderLayout(0, 8));
         final JLabel title = new JLabel();
@@ -723,7 +724,7 @@ public final class App {
             }
             head.add(title, BorderLayout.CENTER);
 
-            JButton add = new JButton(addText), rename = new JButton("이름 변경"), del = new JButton("삭제");
+            JButton add = new JButton(addText), rename = new JButton("Rename"), del = new JButton("Delete");
             add.addActionListener(e -> onAdd.run());
             rename.addActionListener(e -> { if (list.getSelectedValue() != null) onRename.accept(list.getSelectedValue()); });
             del.addActionListener(e -> { if (list.getSelectedValue() != null) onDelete.accept(list.getSelectedValue()); });
@@ -732,13 +733,14 @@ public final class App {
             bottom.add(hint, BorderLayout.WEST);
             bottom.add(buttons, BorderLayout.EAST);
 
+            hint.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 12));   // room so the last letter is never clipped
             panel.setBorder(BorderFactory.createEmptyBorder(4, 10, 10, 10));
             panel.add(head, BorderLayout.NORTH);
             panel.add(new JScrollPane(list), BorderLayout.CENTER);
             panel.add(bottom, BorderLayout.SOUTH);
         }
 
-        /** 기본 버튼(추가/이름 변경/삭제) 앞에 버튼 하나 추가 */
+        /** Add a button before the default buttons (add / rename / delete) */
         void extraButton(String text, Runnable action) {
             JButton b = new JButton(text);
             b.setFocusable(false);
@@ -761,8 +763,8 @@ public final class App {
                 Theme.apply("dark".equals(store.setting("theme", "light")), null);
                 new App(store).frame.setVisible(true);
             } catch (Exception e) {
-                // jar를 더블클릭해서 실행하면 콘솔이 없으므로 오류를 창으로 보여준다
-                JOptionPane.showMessageDialog(null, "forthparty를 시작할 수 없습니다.\n" + e + "\n\n데이터 폴더: " + dataDir,
+                // Started by double-clicking the jar there is no console, so show errors in a dialog
+                JOptionPane.showMessageDialog(null, "forthparty could not start.\n" + e + "\n\nData folder: " + dataDir,
                         "forthparty", JOptionPane.ERROR_MESSAGE);
                 System.exit(1);
             }
@@ -770,16 +772,20 @@ public final class App {
     }
 
     /**
-     * 데이터 폴더 위치: 프로그램 파일 바로 옆의 data 폴더.
-     * jar로 실행하면 forthparty.jar가 있는 폴더, 컴파일한 클래스(out 폴더)로 실행하면 프로젝트 폴더 기준.
-     * 더블클릭 실행은 '현재 폴더'가 어디로 잡힐지 모르기 때문에 이렇게 정한다.
+     * Data folder: the relative path "data" in the current (project) folder.
+     * If that does not exist (e.g. the jar was double-clicked from elsewhere), the data folder next to the jar is used.
+     * Nothing is ever an absolute path written in the code.
      */
     private static Path defaultDataDir() {
+        Path relative = Path.of("data");
+        if (Files.isDirectory(relative)) return relative;
         try {
             Path location = Path.of(App.class.getProtectionDomain().getCodeSource().getLocation().toURI());
-            return location.getParent().resolve("data");
-        } catch (Exception e) {
-            return Path.of("data");
+            Path besideJar = location.getParent().resolve("data");
+            if (Files.isDirectory(besideJar)) return besideJar;
+        } catch (Exception ignored) {
+            // fall through to the relative path
         }
+        return relative;
     }
 }

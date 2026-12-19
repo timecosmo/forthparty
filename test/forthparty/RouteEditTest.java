@@ -9,9 +9,9 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.List;
 
-/** 맵 화면에서 루트 만들기·편집·되돌리기 테스트 */
+/** Creating, editing and undoing routes in the map view */
 public class RouteEditTest {
-    /** 지도 화면이 App에 알리는 동작을 기록하는 가짜 */
+    /** Fake that records the actions the map view reports to App */
     static final class Recorder implements MapView.Actions {
         List<Waypoint> finished;
         int routesChangedCalls;
@@ -51,7 +51,7 @@ public class RouteEditTest {
     }
 
     static void viewTests() {
-        // 경유지 2개 찍고 완료
+        // Place 2 waypoints and finish
         Recorder rec = new Recorder();
         MapView v = view(rec, List.of());
         v.startRouteDrawing();
@@ -62,7 +62,7 @@ public class RouteEditTest {
         Check.that("drawTwoAndFinish: position", rec.finished != null && Math.abs(rec.finished.get(0).x() - 1 / 3.0) < 0.01);
         Check.that("drawTwoAndFinish: mode ends", !v.isDrawingRoute());
 
-        // 경유지 1개로는 완료 안 됨
+        // 1 waypoint is not enough to finish
         rec = new Recorder();
         v = view(rec, List.of());
         v.startRouteDrawing();
@@ -71,7 +71,7 @@ public class RouteEditTest {
         Check.that("oneWaypointNotSaved: no route", rec.finished == null);
         Check.that("oneWaypointNotSaved: still drawing", v.isDrawingRoute());
 
-        // 그리는 중 되돌리기는 마지막 임시 경유지만
+        // Undo while drawing removes only the last draft waypoint
         rec = new Recorder();
         v = view(rec, List.of());
         v.startRouteDrawing();
@@ -82,7 +82,7 @@ public class RouteEditTest {
         v.cancelRouteDrawing();
         Check.that("cancel ends drawing", !v.isDrawingRoute() && rec.finished == null);
 
-        // 그리는 중 끌기는 지도 이동이지 경유지가 아님
+        // Dragging while drawing pans the map, it does not add a waypoint
         rec = new Recorder();
         v = view(rec, List.of());
         v.startRouteDrawing();
@@ -92,7 +92,7 @@ public class RouteEditTest {
         release(v, 150, 140);
         Check.that("dragDuringDrawPans", v.draft().isEmpty());
 
-        // 경유지 끌어 옮기기
+        // Drag a waypoint
         Route r = new Route("r", Route.nextColor(0), List.of(new Waypoint(0.2, 0.2, ""), new Waypoint(0.6, 0.2, "")));
         rec = new Recorder();
         v = view(rec, List.of(r));
@@ -103,12 +103,12 @@ public class RouteEditTest {
         Check.that("dragWaypoint: one change", rec.routesChangedCalls == 1);
         Check.that("dragWaypoint: moved", rec.lastRoutes != null && Math.abs(rec.lastRoutes.get(0).waypoints().get(0).y() - 0.4) < 0.01);
 
-        // 끄는 도중 (되돌리기 등으로) 루트 목록이 바뀌면 그 끌기는 버린다
+        // If the route list changes mid-drag (e.g. undo), that drag is dropped
         rec = new Recorder();
         v = view(rec, List.of(r));
         press(v, 60, 60);
         drag(v, 70, 80);
-        v.setRoutes(List.of());   // 예: Ctrl+Z 로 루트가 사라짐
+        v.setRoutes(List.of());   // e.g. the route disappeared via Ctrl+Z
         boolean threw = false;
         try { drag(v, 90, 120); release(v, 90, 120); } catch (RuntimeException ex) { threw = true; }
         Check.that("staleDragIgnored: no exception", !threw);
@@ -123,22 +123,22 @@ public class RouteEditTest {
         try { drag(v, 180, 180); release(v, 180, 180); } catch (RuntimeException ex) { threw = true; }
         Check.that("staleMarkerDragIgnored", !threw && rec.markerMoves == 0);
 
-        // 이름 창을 취소하면 같은 경유지로 다시 그리는 상태
+        // Cancelling the name dialog returns to drawing with the same waypoints
         rec = new Recorder();
         v = view(rec, List.of());
         List<Waypoint> wps = List.of(new Waypoint(0.1, 0.1, ""), new Waypoint(0.2, 0.2, ""), new Waypoint(0.3, 0.3, ""));
         v.resumeRouteDrawing(wps);
         Check.that("resumeRouteDrawing restores draft", v.isDrawingRoute() && v.draft().equals(wps));
 
-        // 경유지 2개짜리 루트는 경유지 삭제 불가
+        // A 2-waypoint route cannot lose a waypoint
         rec = new Recorder();
         v = view(rec, List.of(r));
         JPopupMenu menu = v.buildPopup(60, 60);
-        JMenuItem del = item(menu, "경유지 삭제");
+        JMenuItem del = item(menu, "Delete waypoint");
         Check.that("cannotDeleteBelowTwo", del != null && !del.isEnabled());
-        Check.that("waypoint menu has route delete", item(menu, "루트 삭제") != null);
-        Check.that("segment menu offers insert", item(v.buildPopup(120, 61), "여기에 경유지 끼워 넣기") != null);
-        Check.that("empty spot offers new route", item(v.buildPopup(150, 250), "여기서 새 파밍 루트 시작") != null);
+        Check.that("waypoint menu has route delete", item(menu, "Delete route") != null);
+        Check.that("segment menu offers insert", item(v.buildPopup(120, 61), "Insert waypoint here") != null);
+        Check.that("empty spot offers new route", item(v.buildPopup(150, 250), "Start a new route here") != null);
     }
 
     static JMenuItem item(JPopupMenu m, String prefix) {
@@ -147,15 +147,15 @@ public class RouteEditTest {
         return null;
     }
 
-    /** App: 되돌리기가 마커+루트를 한 묶음으로, 그리는 중 되돌리기는 기록을 건드리지 않음 */
+    /** App: undo treats markers + routes as one, and undo while drawing leaves the history alone */
     static void appUndoTests() throws Exception {
         Path dir = Files.createTempDirectory("fp-undo");
         Store store = new Store(dir);
-        Game game = new Game("g", "게임", MarkerType.defaults());
+        Game game = new Game("g", "Game", MarkerType.defaults());
         store.saveGame(game);
-        GameMap map = new GameMap("g", "m", "맵", List.of());
+        GameMap map = new GameMap("g", "m", "Map", List.of());
         store.saveMap(map);
-        store.setImage(map, new BufferedImage(1000, 1000, BufferedImage.TYPE_INT_RGB));   // 루트는 지도 이미지가 있어야 그릴 수 있다
+        store.setImage(map, new BufferedImage(1000, 1000, BufferedImage.TYPE_INT_RGB));   // routes need a map image
         App[] app = new App[1];
         SwingUtilities.invokeAndWait(() -> { Theme.apply(false, null); app[0] = new App(store); });
         call(app[0], "openMaps", Game.class, game);
@@ -173,12 +173,12 @@ public class RouteEditTest {
         GameMap saved = store.listMaps(game).get(0);
         Check.that("app: commit saved both", saved.markers().size() == 1 && saved.routes().size() == 1);
 
-        // 그리는 중 Ctrl+Z
+        // Ctrl+Z while drawing
         MapView mv = (MapView) field(app[0], "mapView");
         var img = MapView.class.getDeclaredField("img");
         img.setAccessible(true);
         long t0 = System.currentTimeMillis();
-        while (img.get(mv) == null && System.currentTimeMillis() - t0 < 10000) Thread.sleep(30);   // 지도는 따로 읽으므로 기다린다
+        while (img.get(mv) == null && System.currentTimeMillis() - t0 < 10000) Thread.sleep(30);   // the map image loads in the background
         Check.that("app: map image loaded", img.get(mv) != null);
         SwingUtilities.invokeAndWait(() -> { mv.setSize(300, 300); mv.startRouteDrawing(); click(mv, 100, 100); click(mv, 150, 150); });
         call0(app[0], "undo");
@@ -186,7 +186,7 @@ public class RouteEditTest {
         Check.that("app: undo while drawing keeps history", store.listMaps(game).get(0).routes().size() == 1);
         SwingUtilities.invokeAndWait(mv::cancelRouteDrawing);
 
-        // 이름 창 취소 → 경유지가 그대로 남아 다시 그리는 상태
+        // Name dialog cancelled -> the waypoints stay and drawing continues
         List<Waypoint> drawn = List.of(new Waypoint(0.1, 0.1, ""), new Waypoint(0.4, 0.4, ""));
         var after0 = App.class.getDeclaredMethod("afterRouteDialog", Optional.class, List.class);
         after0.setAccessible(true);
@@ -195,7 +195,7 @@ public class RouteEditTest {
         Check.that("app: cancelled name dialog saves nothing", store.listMaps(game).get(0).routes().size() == 1);
         SwingUtilities.invokeAndWait(mv::cancelRouteDrawing);
 
-        // 루트를 숨긴 상태에서 그리기 시작 → 루트 표시가 다시 켜짐 (끝낸 루트가 사라져 보이지 않게)
+        // Starting a route while routes are hidden shows routes again (so the finished route does not seem to vanish)
         JCheckBox routeBox = (JCheckBox) field(app[0], "routeBox");
         SwingUtilities.invokeAndWait(() -> { routeBox.doClick(); });
         Check.that("app: routes hidden", !routeBox.isSelected());

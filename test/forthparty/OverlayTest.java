@@ -9,7 +9,7 @@ import java.nio.file.*;
 import java.util.ArrayList;
 import java.util.List;
 
-/** 구석 미니맵 오버레이 테스트 */
+/** Corner minimap overlay tests */
 public class OverlayTest {
     public static void main(String[] args) throws Exception {
         Rectangle screen = new Rectangle(0, 0, 1920, 1080);
@@ -18,7 +18,7 @@ public class OverlayTest {
         Check.that("fitOnScreen null -> default", OverlayWindow.fitOnScreen(null, screen, def).equals(home));
         Check.that("fitOnScreen off screen -> default", OverlayWindow.fitOnScreen(new Rectangle(3000, 100, 360, 240), screen, def).equals(home));
         Check.that("fitOnScreen mostly outside -> default", OverlayWindow.fitOnScreen(new Rectangle(1800, 100, 360, 240), screen, def).equals(home));
-        Rectangle mostlyIn = new Rectangle(1700, 100, 360, 240);   // 61% 보임 → 그대로
+        Rectangle mostlyIn = new Rectangle(1700, 100, 360, 240);   // 61% visible -> kept
         Check.that("fitOnScreen mostly inside -> kept", OverlayWindow.fitOnScreen(mostlyIn, screen, def).equals(mostlyIn));
         List<Rectangle> twoScreens = List.of(screen, new Rectangle(1920, 0, 1920, 1080));
         Rectangle onSecond = new Rectangle(2500, 100, 360, 240);
@@ -60,9 +60,9 @@ public class OverlayTest {
     static void appTests() throws Exception {
         Path dir = Files.createTempDirectory("fp-ov");
         Store store = new Store(dir);
-        Game game = new Game("g", "게임", MarkerType.defaults());
+        Game game = new Game("g", "Game", MarkerType.defaults());
         store.saveGame(game);
-        GameMap map = new GameMap("g", "m", "맵", List.of());
+        GameMap map = new GameMap("g", "m", "Map", List.of());
         store.saveMap(map);
         store.setImage(map, new BufferedImage(1000, 800, BufferedImage.TYPE_INT_RGB));
         App[] app = new App[1];
@@ -78,7 +78,7 @@ public class OverlayTest {
         Check.that("overlay does not take focus", !ov.getFocusableWindowState());
         long t0 = System.currentTimeMillis();
         while (ov.view().getWidth() == 0 && System.currentTimeMillis() - t0 < 3000) Thread.sleep(30);
-        Thread.sleep(800);   // 지도 이미지 로딩
+        Thread.sleep(800);   // map image loading
 
         SwingUtilities.invokeAndWait(() -> ov.view().zoomIn());
         Thread.sleep(600);

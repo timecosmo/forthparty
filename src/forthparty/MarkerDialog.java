@@ -5,7 +5,7 @@ import java.awt.*;
 import java.util.List;
 import java.util.Optional;
 
-/** 마커 추가·편집 창: 종류, 이름, 메모 */
+/** Add / edit marker dialog: type, name, memo */
 final class MarkerDialog {
     private MarkerDialog() {}
 
@@ -18,7 +18,7 @@ final class MarkerDialog {
                 return this;
             }
         });
-        // 목록에서 지워진 종류를 쓰는 마커면 그 종류도 선택지에 넣어 둔다
+        // If the marker uses a type that was removed from the list, keep that type selectable
         if (!types.contains(current)) type.addItem(current);
         type.setSelectedItem(current);
 
@@ -31,19 +31,19 @@ final class MarkerDialog {
         GridBagConstraints c = new GridBagConstraints();
         c.insets = new Insets(4, 4, 4, 4);
         c.anchor = GridBagConstraints.NORTHWEST;
-        c.gridx = 0; c.gridy = 0; form.add(new JLabel("종류"), c);
+        c.gridx = 0; c.gridy = 0; form.add(new JLabel("Type"), c);
         c.gridx = 1; c.fill = GridBagConstraints.HORIZONTAL; c.weightx = 1; form.add(type, c);
-        c.gridx = 0; c.gridy = 1; c.fill = GridBagConstraints.NONE; c.weightx = 0; form.add(new JLabel("이름"), c);
+        c.gridx = 0; c.gridy = 1; c.fill = GridBagConstraints.NONE; c.weightx = 0; form.add(new JLabel("Name"), c);
         c.gridx = 1; c.fill = GridBagConstraints.HORIZONTAL; c.weightx = 1; form.add(name, c);
-        c.gridx = 0; c.gridy = 2; c.fill = GridBagConstraints.NONE; c.weightx = 0; form.add(new JLabel("메모"), c);
+        c.gridx = 0; c.gridy = 2; c.fill = GridBagConstraints.NONE; c.weightx = 0; form.add(new JLabel("Memo"), c);
         c.gridx = 1; c.fill = GridBagConstraints.BOTH; c.weighty = 1; form.add(new JScrollPane(memo), c);
         c.gridx = 1; c.gridy = 3; c.weighty = 0; c.fill = GridBagConstraints.HORIZONTAL;
-        JLabel hint = new JLabel("예) 열쇠는 2층 책상 서랍");
+        JLabel hint = new JLabel("e.g. The key is in the desk drawer on 2F");
         hint.setFont(hint.getFont().deriveFont(hint.getFont().getSize2D() - 2f));
         hint.setForeground(UIManager.getColor("textInactiveText"));
         form.add(hint, c);
 
-        // 창이 뜨면 이름 칸에 바로 입력할 수 있게
+        // Let the user type the name right away when the dialog opens
         SwingUtilities.invokeLater(name::requestFocusInWindow);
         int r = JOptionPane.showConfirmDialog(parent, form, title, JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
         if (r != JOptionPane.OK_OPTION) return Optional.empty();

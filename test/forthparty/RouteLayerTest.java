@@ -5,7 +5,7 @@ import java.awt.image.BufferedImage;
 import java.util.Arrays;
 import java.util.List;
 
-/** 루트 그리기와 클릭 맞추기 계산 테스트 (화면 좌표 = 비율 × 1000) */
+/** Route drawing and hit-testing (screen coordinate = ratio * 1000) */
 public class RouteLayerTest {
     public static void main(String[] args) {
         RouteLayer.Projection p = new RouteLayer.Projection() {
@@ -16,7 +16,7 @@ public class RouteLayerTest {
         Check.that("distToSegment past end", RouteLayer.distToSegment(15, 0, 0, 0, 10, 0) == 5);
         Check.that("distToSegment zero length", RouteLayer.distToSegment(3, 4, 0, 0, 0, 0) == 5);
 
-        Route r = new Route("r", new Color(0xFFB020), List.of(new Waypoint(0.1, 0.1, ""), new Waypoint(0.5, 0.1, "메모")));
+        Route r = new Route("r", new Color(0xFFB020), List.of(new Waypoint(0.1, 0.1, ""), new Waypoint(0.5, 0.1, "memo")));
         List<Route> one = List.of(r);
         Check.that("hitWaypoint near first", Arrays.equals(RouteLayer.hitWaypoint(one, p, 102, 99, 10), new int[]{0, 0}));
         Check.that("hitWaypoint miss on segment", RouteLayer.hitWaypoint(one, p, 300, 101, 10) == null);

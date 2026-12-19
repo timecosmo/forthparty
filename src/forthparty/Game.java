@@ -2,12 +2,12 @@ package forthparty;
 
 import java.util.List;
 
-/** 게임 하나 + 그 게임에서 쓰는 마커 종류 목록 */
+/** One game and the marker types used in it */
 record Game(String id, String name, List<MarkerType> types) {
     Game withName(String n) { return new Game(id, n, types); }
     Game withTypes(List<MarkerType> t) { return new Game(id, name, List.copyOf(t)); }
 
-    /** id로 종류 찾기. 목록에서 지워진 종류면 회색 '알 수 없는 종류' */
+    /** Find a type by id. A type removed from the list shows as a gray 'Unknown type' */
     MarkerType type(String typeId) {
         for (MarkerType t : types) if (t.id().equals(typeId)) return t;
         return MarkerType.unknown(typeId);

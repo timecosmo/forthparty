@@ -1,12 +1,12 @@
 package forthparty;
 
-/** 파밍 루트의 경유지 하나. x, y 는 마커와 같이 이미지 크기 기준 0~1 비율 */
+/** One waypoint of a farming route. Like markers, x and y are ratios (0..1) of the image size */
 record Waypoint(double x, double y, String memo) {
 
     Waypoint moveTo(double nx, double ny) { return new Waypoint(nx, ny, memo); }
     Waypoint withMemo(String m) { return new Waypoint(x, y, m); }
 
-    /** 저장 형식: x|y|메모. 메모는 마지막 칸이라 '|'나 줄바꿈이 들어가도 된다 */
+    /** Saved as x|y|memo. The memo is the last field, so it may contain '|' or line breaks */
     String serialize() { return x + "|" + y + "|" + memo; }
 
     static Waypoint parse(String s) {

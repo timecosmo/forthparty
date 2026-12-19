@@ -1,6 +1,6 @@
 package forthparty;
 
-/** 외부 라이브러리 없이 쓰는 아주 작은 테스트 도우미 */
+/** A tiny test helper that needs no external library */
 final class Check {
     private static int failures;
 
